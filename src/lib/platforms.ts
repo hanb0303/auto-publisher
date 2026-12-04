@@ -1,0 +1,226 @@
+import { google } from 'googleapis';
+import { Readable } from 'stream';
+import { CaptionsMap } from './types';
+import { getSocialAccount, saveSocialAccount } from './store';
+import { createDownloadPresignedUrl, getPublicMediaUrl, isR2Configured } from './r2';
+
+export async function uploadToYouTubePrivate(params: {
+  r2ObjectKey: string;
+  captions: CaptionsMap;
+}): Promise<{ videoId: string }> {
+  const acc = await getSocialAccount('youtube');
+  if (!acc) {
+    throw new Error('유튜브 계정이 연결되어 있지 않아요.');
+  }
+  if (!isR2Configured()) {
+    throw new Error('R2 스토리지 환경변수가 설정되지 않았어요.');
+  }
+
+  const oauth2Client = new google.auth.OAuth2(
+    process.env.GOOGLE_CLIENT_ID,
+    process.env.GOOGLE_CLIENT_SECRET,
+    process.env.GOOGLE_REDIRECT_URI
+  );
+  oauth2Client.setCredentials({
+    access_token: acc.accessToken,
+    refresh_token: acc.refreshToken ?? undefined,
+  });
+
+  const downloadUrl = await createDownloadPresignedUrl(params.r2ObjectKey);
+  const mediaRes = await fetch(downloadUrl);
+  if (!mediaRes.ok || !mediaRes.body) {
+    throw new Error('R2에서 영상을 가져오지 못했어요.');
+  }
+
+  const youtube = google.youtube({ version: 'v3', auth: oauth2Client });
+  const nodeStream = Readable.fromWeb(mediaRes.body as unknown as import('stream/web').ReadableStream);
+
+  const koTitle = (params.captions.ko.title || 'Untitled').slice(0, 100);
+  const koDesc = params.captions.ko.body || '';
+
+  const localizations: Record<string, { title: string; description: string }> = {};
+  if (params.captions.zh.title || params.captions.zh.body) {
+    localizations['zh-Hans'] = {
+      title: (params.captions.zh.title || koTitle).slice(0, 100),
+      description: params.captions.zh.body || '',
+    };
+  }
+  if (params.captions.en.title || params.captions.en.body) {
+    localizations['en'] = {
+      title: (params.captions.en.title || koTitle).slice(0, 100),
+      description: params.captions.en.body || '',
+    };
+  }
+
+  const res = await youtube.videos.insert({
+    part: ['snippet', 'status', 'localizations'],
+    requestBody: {
+      snippet: {
+        title: koTitle.includes('#Shorts') ? koTitle : `${koTitle} #Shorts`.slice(0, 100),
+        description: koDesc,
+        defaultLanguage: 'ko',
+        categoryId: '22',
+      },
+      status: {
+        privacyStatus: 'private',
+        selfDeclaredMadeForKids: false,
+      },
+      localizations,
+    },
+    media: {
+      mimeType: 'video/mp4',
+      body: nodeStream,
+    },
+  });
+
+  if (!res.data.id) {
+    throw new Error('유튜브 업로드 응답에 videoId가 없어요.');
+  }
+  return { videoId: res.data.id };
+}
+
+async function ensureFreshTikTokToken(): Promise<string> {
+  const acc = await getSocialAccount('tiktok');
+  if (!acc) throw new Error('틱톡 계정이 연결되어 있지 않아요.');
+
+  const expiresAt = acc.expiresAt ? new Date(acc.expiresAt).getTime() : 0;
+  if (expiresAt > Date.now() + 60_000) {
+    return acc.accessToken;
+  }
+  if (!acc.refreshToken) {
+    throw new Error('틱톡 토큰이 만료되었어요. 다시 연결해 주세요.');
+  }
+
+  const res = await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_key: process.env.TIKTOK_CLIENT_KEY!,
+      client_secret: process.env.TIKTOK_CLIENT_SECRET!,
+      grant_type: 'refresh_token',
+      refresh_token: acc.refreshToken,
+    }),
+  });
+  const json = await res.json();
+  if (!res.ok || !json.access_token) {
+    throw new Error('틱톡 토큰 갱신에 실패했어요. 다시 연결해 주세요.');
+  }
+  await saveSocialAccount({
+    platform: 'tiktok',
+    accessToken: json.access_token,
+    refreshToken: json.refresh_token || acc.refreshToken,
+    expiresAt: new Date(Date.now() + (json.expires_in || 86400) * 1000).toISOString(),
+  });
+  return json.access_token;
+}
+
+export async function uploadToTikTokPrivate(params: {
+  r2ObjectKey: string;
+  captions: CaptionsMap;
+}): Promise<{ publishId: string }> {
+  const accessToken = await ensureFreshTikTokToken();
+  const publicUrl = getPublicMediaUrl(params.r2ObjectKey);
+  if (!publicUrl) {
+    throw new Error('틱톡 PULL_FROM_URL을 위해 R2_PUBLIC_BASE_URL 설정이 필요해요.');
+  }
+
+  const fullCaption = [params.captions.ko.title, params.captions.ko.body]
+    .filter(Boolean)
+    .join('\n\n')
+    .slice(0, 2200);
+
+  const res = await fetch('https://open.tiktokapis.com/v2/post/publish/video/init/', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json; charset=UTF-8',
+    },
+    body: JSON.stringify({
+      post_info: {
+        title: fullCaption,
+        privacy_level: 'SELF_ONLY',
+        disable_duet: false,
+        disable_comment: false,
+        disable_stitch: false,
+      },
+      source_info: {
+        source: 'PULL_FROM_URL',
+        video_url: publicUrl,
+      },
+    }),
+  });
+
+  const json = await res.json();
+  if (!res.ok || json.error?.code !== 'ok') {
+    throw new Error(json.error?.message || '틱톡 업로드 요청에 실패했어요.');
+  }
+  return { publishId: json.data?.publish_id || 'pending' };
+}
+
+export async function publishToInstagramReels(params: {
+  r2ObjectKey: string;
+  caption: string;
+}): Promise<{ mediaId: string }> {
+  const acc = await getSocialAccount('instagram');
+  if (!acc || !acc.platformUserId) {
+    throw new Error('인스타그램 비즈니스 계정이 연결되어 있지 않아요.');
+  }
+  const videoUrl = getPublicMediaUrl(params.r2ObjectKey);
+  if (!videoUrl) {
+    throw new Error('인스타 업로드를 위해 R2_PUBLIC_BASE_URL 설정이 필요해요.');
+  }
+
+  const createRes = await fetch(
+    `https://graph.facebook.com/v21.0/${acc.platformUserId}/media`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        media_type: 'REELS',
+        video_url: videoUrl,
+        caption: params.caption.slice(0, 2200),
+        access_token: acc.accessToken,
+      }),
+    }
+  );
+  const createJson = await createRes.json();
+  if (!createRes.ok || !createJson.id) {
+    throw new Error(createJson.error?.message || '인스타 미디어 컨테이너 생성에 실패했어요.');
+  }
+
+  const creationId = createJson.id as string;
+  let statusCode = 'IN_PROGRESS';
+  for (let i = 0; i < 15; i++) {
+    await new Promise((r) => setTimeout(r, 3000));
+    const statusRes = await fetch(
+      `https://graph.facebook.com/v21.0/${creationId}?fields=status_code&access_token=${encodeURIComponent(acc.accessToken)}`
+    );
+    const statusJson = await statusRes.json();
+    statusCode = statusJson.status_code || 'ERROR';
+    if (statusCode === 'FINISHED') break;
+    if (statusCode === 'ERROR' || statusCode === 'EXPIRED') {
+      throw new Error(`인스타 영상 처리 실패 (${statusCode})`);
+    }
+  }
+
+  if (statusCode !== 'FINISHED') {
+    throw new Error('인스타 영상 처리 시간이 초과되었어요.');
+  }
+
+  const pubRes = await fetch(
+    `https://graph.facebook.com/v21.0/${acc.platformUserId}/media_publish`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        creation_id: creationId,
+        access_token: acc.accessToken,
+      }),
+    }
+  );
+  const pubJson = await pubRes.json();
+  if (!pubRes.ok || !pubJson.id) {
+    throw new Error(pubJson.error?.message || '인스타 게시에 실패했어요.');
+  }
+  return { mediaId: pubJson.id };
+}
