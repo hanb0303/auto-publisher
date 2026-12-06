@@ -229,11 +229,6 @@ export default function HomePage() {
         fetchedChannels.forEach((ch, idx) => {
           if (!next[ch.id]) {
             next[ch.id] = defaultConfigForChannel(ch, idx);
-          } else if (!next[ch.id].lang) {
-            next[ch.id] = {
-              ...next[ch.id],
-              lang: ch.default_lang || next[ch.id].igLang || 'ko',
-            };
           }
         });
         return next;
