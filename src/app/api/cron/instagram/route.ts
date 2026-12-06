@@ -28,7 +28,7 @@ export async function GET(req: NextRequest) {
       if (!job.r2_object_key) {
         throw new Error('영상 파일 키가 없어요.');
       }
-      const lang = target.ig_lang || 'ko';
+      const lang = target.lang || target.ig_lang || job.ig_lang || 'ko';
       const cap = job.captions[lang];
       const fullCaption = [cap?.title, cap?.body].filter(Boolean).join('\n\n');
       const { mediaId } = await publishToInstagramReels({
