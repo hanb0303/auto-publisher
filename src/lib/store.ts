@@ -1,7 +1,15 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import crypto from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
-import { PublishJob, SocialAccountStatus } from './types';
+import {
+  Channel,
+  Platform,
+  ProjectOverallStatus,
+  PublishJob,
+  PublishTarget,
+  SocialAccountStatus,
+} from './types';
 import { encryptToken, decryptToken } from './crypto';
 
 export function isSupabaseConfigured(): boolean {
@@ -18,31 +26,82 @@ function getSupabaseAdmin(): SupabaseClient {
   );
 }
 
+interface LocalAccountRecord {
+  channel_id: string;
+  platform: Platform;
+  platform_user_id?: string | null;
+  account_name?: string | null;
+  access_token_enc: string;
+  refresh_token_enc?: string | null;
+  token_expires_at?: string | null;
+  status: 'active' | 'needs_reauth';
+  updated_at: string;
+}
+
 interface LocalStore {
-  accounts: Record<
-    string,
-    {
-      platform: 'youtube' | 'tiktok' | 'instagram';
-      platform_user_id?: string | null;
-      account_name?: string | null;
-      access_token_enc: string;
-      refresh_token_enc?: string | null;
-      token_expires_at?: string | null;
-      status: 'active' | 'needs_reauth';
-      updated_at: string;
-    }
-  >;
+  channels: Channel[];
+  accounts: Record<string, LocalAccountRecord>;
   jobs: PublishJob[];
+  targets: PublishTarget[];
 }
 
 const LOCAL_STORE_PATH = path.join(process.cwd(), '.data', 'store.json');
+const DEFAULT_LOCAL_CHANNEL_ID = '00000000-0000-0000-0000-000000000001';
 
 async function readLocalStore(): Promise<LocalStore> {
   try {
     const raw = await fs.readFile(LOCAL_STORE_PATH, 'utf8');
-    return JSON.parse(raw) as LocalStore;
+    const parsed = JSON.parse(raw) as Partial<LocalStore>;
+    const now = new Date().toISOString();
+    const channels =
+      Array.isArray(parsed.channels) && parsed.channels.length > 0
+        ? parsed.channels
+        : [
+            {
+              id: DEFAULT_LOCAL_CHANNEL_ID,
+              name: '기본 채널',
+              color: '#3182F6',
+              is_default: true,
+              created_at: now,
+              updated_at: now,
+            },
+          ];
+    const defaultId = (channels.find((c) => c.is_default) || channels[0]).id;
+    const rawAccounts = parsed.accounts || {};
+    const accounts: Record<string, LocalAccountRecord> = {};
+    for (const [key, val] of Object.entries(rawAccounts)) {
+      if (!val) continue;
+      if (key.includes(':')) {
+        accounts[key] = val;
+      } else {
+        const plat = val.platform || (key as Platform);
+        const chId = val.channel_id || defaultId;
+        accounts[`${chId}:${plat}`] = { ...val, channel_id: chId, platform: plat };
+      }
+    }
+    return {
+      channels,
+      accounts,
+      jobs: Array.isArray(parsed.jobs) ? parsed.jobs : [],
+      targets: Array.isArray(parsed.targets) ? parsed.targets : [],
+    };
   } catch {
-    return { accounts: {}, jobs: [] };
+    const now = new Date().toISOString();
+    return {
+      channels: [
+        {
+          id: DEFAULT_LOCAL_CHANNEL_ID,
+          name: '기본 채널',
+          color: '#3182F6',
+          is_default: true,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      accounts: {},
+      jobs: [],
+      targets: [],
+    };
   }
 }
 
@@ -51,38 +110,489 @@ async function writeLocalStore(data: LocalStore): Promise<void> {
   await fs.writeFile(LOCAL_STORE_PATH, JSON.stringify(data, null, 2), 'utf8');
 }
 
-export async function listJobs(): Promise<PublishJob[]> {
+export function computeOverallStatus(job: PublishJob, targets: PublishTarget[]): ProjectOverallStatus {
+  const sources = targets.length > 0 ? targets : [job];
+  const statuses: string[] = [];
+  for (const s of sources) {
+    if (s.yt_enabled) statuses.push(s.yt_status);
+    if (s.tt_enabled) statuses.push(s.tt_status);
+    if (s.ig_enabled) statuses.push(s.ig_status);
+  }
+  if (statuses.length === 0) return 'draft';
+  if (statuses.some((st) => st === 'pending' || st === 'uploading' || st === 'scheduled' || st === 'processing')) {
+    return 'active';
+  }
+  const okCount = statuses.filter((st) => st === 'completed' || st === 'published').length;
+  const failCount = statuses.filter((st) => st === 'failed').length;
+  if (failCount === 0 && okCount > 0) return 'completed';
+  if (okCount > 0 && failCount > 0) return 'partial';
+  if (failCount > 0 && okCount === 0) return 'failed';
+  return 'draft';
+}
+
+// ==================== Channels CRUD ====================
+
+export async function listChannels(): Promise<Channel[]> {
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from('channels')
+      .select('*')
+      .order('is_default', { ascending: false })
+      .order('created_at', { ascending: true });
+    if (error) throw error;
+    if (data && data.length > 0) return data as Channel[];
+    const created = await getDefaultChannel();
+    return [created];
+  }
+  const store = await readLocalStore();
+  return [...store.channels].sort((a, b) => {
+    if (a.is_default !== b.is_default) return a.is_default ? -1 : 1;
+    return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+  });
+}
+
+export async function getChannel(id: string): Promise<Channel | null> {
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from('channels')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+    if (error) throw error;
+    return (data as Channel) || null;
+  }
+  const store = await readLocalStore();
+  return store.channels.find((c) => c.id === id) || null;
+}
+
+export async function getDefaultChannel(): Promise<Channel> {
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from('channels')
+      .select('*')
+      .order('is_default', { ascending: false })
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    if (error) throw error;
+    if (data) return data as Channel;
+    const now = new Date().toISOString();
+    const fallback: Channel = {
+      id: crypto.randomUUID(),
+      name: '기본 채널',
+      color: '#3182F6',
+      is_default: true,
+      created_at: now,
+      updated_at: now,
+    };
+    const { data: inserted, error: insertErr } = await supabase
+      .from('channels')
+      .insert(fallback)
+      .select()
+      .single();
+    if (insertErr) throw insertErr;
+    return inserted as Channel;
+  }
+  const store = await readLocalStore();
+  return store.channels.find((c) => c.is_default) || store.channels[0];
+}
+
+export async function createChannel(params: { name: string; color?: string }): Promise<Channel> {
+  const now = new Date().toISOString();
+  const channel: Channel = {
+    id: crypto.randomUUID(),
+    name: params.name.trim() || '새 채널',
+    color: params.color || '#3182F6',
+    is_default: false,
+    created_at: now,
+    updated_at: now,
+  };
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from('channels')
+      .insert(channel)
+      .select()
+      .single();
+    if (error) throw error;
+    return data as Channel;
+  }
+  const store = await readLocalStore();
+  store.channels.push(channel);
+  await writeLocalStore(store);
+  return channel;
+}
+
+export async function updateChannel(
+  id: string,
+  patch: { name?: string; color?: string }
+): Promise<Channel | null> {
+  const updatedAt = new Date().toISOString();
+  const updates: Record<string, unknown> = { updated_at: updatedAt };
+  if (typeof patch.name === 'string') updates.name = patch.name.trim() || '채널';
+  if (typeof patch.color === 'string') updates.color = patch.color;
+
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from('channels')
+      .update(updates)
+      .eq('id', id)
+      .select()
+      .maybeSingle();
+    if (error) throw error;
+    return (data as Channel) || null;
+  }
+  const store = await readLocalStore();
+  const idx = store.channels.findIndex((c) => c.id === id);
+  if (idx === -1) return null;
+  store.channels[idx] = {
+    ...store.channels[idx],
+    ...(typeof patch.name === 'string' ? { name: patch.name.trim() || '채널' } : {}),
+    ...(typeof patch.color === 'string' ? { color: patch.color } : {}),
+    updated_at: updatedAt,
+  };
+  await writeLocalStore(store);
+  return store.channels[idx];
+}
+
+export async function deleteChannel(id: string): Promise<void> {
+  const channels = await listChannels();
+  const target = channels.find((c) => c.id === id);
+  if (!target) throw new Error('채널을 찾을 수 없어요.');
+  if (target.is_default) throw new Error('기본 채널은 삭제할 수 없어요.');
+  if (channels.length <= 1) throw new Error('마지막 채널은 삭제할 수 없어요.');
+
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { error } = await supabase.from('channels').delete().eq('id', id);
+    if (error) throw error;
+    return;
+  }
+  const store = await readLocalStore();
+  store.channels = store.channels.filter((c) => c.id !== id);
+  for (const key of Object.keys(store.accounts)) {
+    if (store.accounts[key]?.channel_id === id) delete store.accounts[key];
+  }
+  store.targets = store.targets.filter((t) => t.channel_id !== id);
+  await writeLocalStore(store);
+}
+
+// ==================== Social Accounts (Channel-scoped) ====================
+
+export async function saveSocialAccount(params: {
+  channelId?: string;
+  platform: Platform;
+  platformUserId?: string | null;
+  accountName?: string | null;
+  accessToken: string;
+  refreshToken?: string | null;
+  expiresAt?: string | null;
+}): Promise<void> {
+  const resolvedChannelId = params.channelId || (await getDefaultChannel()).id;
+  const now = new Date().toISOString();
+
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { data: existing } = await supabase
+      .from('social_accounts')
+      .select('platform_user_id, account_name, refresh_token_enc')
+      .eq('channel_id', resolvedChannelId)
+      .eq('platform', params.platform)
+      .maybeSingle();
+
+    const sameUser =
+      !params.platformUserId ||
+      !existing?.platform_user_id ||
+      existing.platform_user_id === params.platformUserId;
+
+    const refreshTokenEnc = params.refreshToken
+      ? encryptToken(params.refreshToken)
+      : sameUser && existing?.refresh_token_enc
+        ? existing.refresh_token_enc
+        : null;
+
+    const record = {
+      channel_id: resolvedChannelId,
+      platform: params.platform,
+      platform_user_id:
+        params.platformUserId !== undefined
+          ? params.platformUserId
+          : (existing?.platform_user_id ?? null),
+      account_name:
+        params.accountName !== undefined
+          ? params.accountName
+          : (existing?.account_name ?? null),
+      access_token_enc: encryptToken(params.accessToken),
+      refresh_token_enc: refreshTokenEnc,
+      token_expires_at: params.expiresAt ?? null,
+      status: 'active' as const,
+      updated_at: now,
+    };
+
+    const { error } = await supabase
+      .from('social_accounts')
+      .upsert(record, { onConflict: 'channel_id,platform' });
+    if (error) throw error;
+    return;
+  }
+
+  const store = await readLocalStore();
+  const key = `${resolvedChannelId}:${params.platform}`;
+  const existing = store.accounts[key];
+  const sameUser =
+    !params.platformUserId ||
+    !existing?.platform_user_id ||
+    existing.platform_user_id === params.platformUserId;
+  const refreshTokenEnc = params.refreshToken
+    ? encryptToken(params.refreshToken)
+    : sameUser && existing?.refresh_token_enc
+      ? existing.refresh_token_enc
+      : null;
+
+  store.accounts[key] = {
+    channel_id: resolvedChannelId,
+    platform: params.platform,
+    platform_user_id:
+      params.platformUserId !== undefined
+        ? params.platformUserId
+        : (existing?.platform_user_id ?? null),
+    account_name:
+      params.accountName !== undefined
+        ? params.accountName
+        : (existing?.account_name ?? null),
+    access_token_enc: encryptToken(params.accessToken),
+    refresh_token_enc: refreshTokenEnc,
+    token_expires_at: params.expiresAt ?? null,
+    status: 'active',
+    updated_at: now,
+  };
+  await writeLocalStore(store);
+}
+
+export async function getSocialAccount(
+  platform: Platform,
+  channelId?: string
+): Promise<{
+  platformUserId: string | null;
+  accountName: string | null;
+  accessToken: string;
+  refreshToken: string | null;
+  expiresAt: string | null;
+  status: 'active' | 'needs_reauth';
+} | null> {
+  const resolvedChannelId = channelId || (await getDefaultChannel()).id;
+
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from('social_accounts')
+      .select('*')
+      .eq('channel_id', resolvedChannelId)
+      .eq('platform', platform)
+      .maybeSingle();
+    if (error || !data) return null;
+    return {
+      platformUserId: data.platform_user_id,
+      accountName: data.account_name ?? null,
+      accessToken: decryptToken(data.access_token_enc),
+      refreshToken: data.refresh_token_enc ? decryptToken(data.refresh_token_enc) : null,
+      expiresAt: data.token_expires_at,
+      status: data.status,
+    };
+  }
+  const store = await readLocalStore();
+  const acc = store.accounts[`${resolvedChannelId}:${platform}`];
+  if (!acc) return null;
+  return {
+    platformUserId: acc.platform_user_id ?? null,
+    accountName: acc.account_name ?? null,
+    accessToken: decryptToken(acc.access_token_enc),
+    refreshToken: acc.refresh_token_enc ? decryptToken(acc.refresh_token_enc) : null,
+    expiresAt: acc.token_expires_at ?? null,
+    status: acc.status,
+  };
+}
+
+export async function disconnectSocialAccount(
+  channelId: string,
+  platform: Platform
+): Promise<void> {
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { error } = await supabase
+      .from('social_accounts')
+      .delete()
+      .eq('channel_id', channelId)
+      .eq('platform', platform);
+    if (error) throw error;
+    return;
+  }
+  const store = await readLocalStore();
+  delete store.accounts[`${channelId}:${platform}`];
+  await writeLocalStore(store);
+}
+
+export async function getAccountStatuses(channelId?: string): Promise<SocialAccountStatus> {
+  const resolvedChannelId = channelId || (await getDefaultChannel()).id;
+  const [yt, tt, ig] = await Promise.all([
+    getSocialAccount('youtube', resolvedChannelId),
+    getSocialAccount('tiktok', resolvedChannelId),
+    getSocialAccount('instagram', resolvedChannelId),
+  ]);
+  return {
+    youtube: Boolean(yt && yt.status === 'active'),
+    tiktok: Boolean(tt && tt.status === 'active'),
+    instagram: Boolean(ig && ig.status === 'active'),
+  };
+}
+
+export async function listChannelsWithAccounts(): Promise<Channel[]> {
+  const channels = await listChannels();
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from('social_accounts')
+      .select('channel_id, platform, account_name, status');
+    if (error) throw error;
+    const rows = (data || []) as Array<{
+      channel_id: string;
+      platform: Platform;
+      account_name: string | null;
+      status: string;
+    }>;
+    return channels.map((ch) => {
+      const mine = rows.filter((r) => r.channel_id === ch.id);
+      const accounts: SocialAccountStatus = { youtube: false, tiktok: false, instagram: false };
+      const account_names: Partial<Record<Platform, string | null>> = {};
+      for (const r of mine) {
+        if (r.status === 'active') {
+          accounts[r.platform] = true;
+        }
+        account_names[r.platform] = r.account_name ?? null;
+      }
+      return { ...ch, accounts, account_names };
+    });
+  }
+  const store = await readLocalStore();
+  const allAccounts = Object.values(store.accounts);
+  return channels.map((ch) => {
+    const mine = allAccounts.filter((r) => r.channel_id === ch.id);
+    const accounts: SocialAccountStatus = { youtube: false, tiktok: false, instagram: false };
+    const account_names: Partial<Record<Platform, string | null>> = {};
+    for (const r of mine) {
+      if (r.status === 'active') {
+        accounts[r.platform] = true;
+      }
+      account_names[r.platform] = r.account_name ?? null;
+    }
+    return { ...ch, accounts, account_names };
+  });
+}
+
+// ==================== Jobs & Publish Targets ====================
+
+export async function listJobs(limit = 50): Promise<PublishJob[]> {
   if (isSupabaseConfigured()) {
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase
       .from('publish_jobs')
       .select('*')
       .order('created_at', { ascending: false })
-      .limit(50);
+      .limit(limit);
     if (error) throw error;
-    return (data || []) as PublishJob[];
+    const jobs = (data || []) as PublishJob[];
+    if (jobs.length === 0) return [];
+    const jobIds = jobs.map((j) => j.id);
+    const { data: targetRows, error: targetErr } = await supabase
+      .from('publish_targets')
+      .select('*')
+      .in('job_id', jobIds)
+      .order('created_at', { ascending: true });
+    if (targetErr) throw targetErr;
+    const byJob = new Map<string, PublishTarget[]>();
+    for (const t of (targetRows || []) as PublishTarget[]) {
+      const arr = byJob.get(t.job_id) || [];
+      arr.push(t);
+      byJob.set(t.job_id, arr);
+    }
+    return jobs.map((j) => {
+      const targets = byJob.get(j.id) || [];
+      return {
+        ...j,
+        targets,
+        overall_status: computeOverallStatus(j, targets),
+      };
+    });
   }
   const store = await readLocalStore();
-  return [...store.jobs].sort(
-    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-  );
+  return [...store.jobs]
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+    .slice(0, limit)
+    .map((j) => {
+      const targets = store.targets.filter((t) => t.job_id === j.id);
+      return {
+        ...j,
+        targets,
+        overall_status: computeOverallStatus(j, targets),
+      };
+    });
 }
 
-export async function createJob(job: PublishJob): Promise<PublishJob> {
+export async function getJob(id: string): Promise<PublishJob | null> {
   if (isSupabaseConfigured()) {
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase
       .from('publish_jobs')
-      .insert(job)
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return null;
+    const { data: targetRows, error: targetErr } = await supabase
+      .from('publish_targets')
+      .select('*')
+      .eq('job_id', id)
+      .order('created_at', { ascending: true });
+    if (targetErr) throw targetErr;
+    const job = data as PublishJob;
+    const targets = (targetRows || []) as PublishTarget[];
+    return {
+      ...job,
+      targets,
+      overall_status: computeOverallStatus(job, targets),
+    };
+  }
+  const store = await readLocalStore();
+  const job = store.jobs.find((j) => j.id === id);
+  if (!job) return null;
+  const targets = store.targets.filter((t) => t.job_id === id);
+  return {
+    ...job,
+    targets,
+    overall_status: computeOverallStatus(job, targets),
+  };
+}
+
+export async function createJob(job: PublishJob): Promise<PublishJob> {
+  const { targets: _targets, ...dbJob } = job;
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from('publish_jobs')
+      .insert(dbJob)
       .select()
       .single();
     if (error) throw error;
-    return data as PublishJob;
+    return { ...(data as PublishJob), targets: [] };
   }
   const store = await readLocalStore();
-  store.jobs.unshift(job);
+  store.jobs.unshift(dbJob);
   await writeLocalStore(store);
-  return job;
+  return { ...dbJob, targets: [] };
 }
 
 export async function updateJob(
@@ -90,38 +600,167 @@ export async function updateJob(
   patch: Partial<PublishJob>
 ): Promise<PublishJob | null> {
   const updatedAt = new Date().toISOString();
+  const { targets: _targets, ...dbPatch } = patch;
   if (isSupabaseConfigured()) {
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase
       .from('publish_jobs')
-      .update({ ...patch, updated_at: updatedAt })
+      .update({ ...dbPatch, updated_at: updatedAt })
       .eq('id', id)
       .select()
-      .single();
+      .maybeSingle();
     if (error) throw error;
+    if (!data) return null;
     return data as PublishJob;
   }
   const store = await readLocalStore();
   const idx = store.jobs.findIndex((j) => j.id === id);
   if (idx === -1) return null;
-  store.jobs[idx] = { ...store.jobs[idx], ...patch, updated_at: updatedAt };
+  store.jobs[idx] = { ...store.jobs[idx], ...dbPatch, updated_at: updatedAt };
   await writeLocalStore(store);
   return store.jobs[idx];
+}
+
+export async function deleteJob(id: string): Promise<void> {
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { error } = await supabase.from('publish_jobs').delete().eq('id', id);
+    if (error) throw error;
+    return;
+  }
+  const store = await readLocalStore();
+  store.jobs = store.jobs.filter((j) => j.id !== id);
+  store.targets = store.targets.filter((t) => t.job_id !== id);
+  await writeLocalStore(store);
+}
+
+export async function upsertPublishTarget(target: PublishTarget): Promise<PublishTarget> {
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from('publish_targets')
+      .upsert(target, { onConflict: 'job_id,channel_id' })
+      .select()
+      .single();
+    if (error) throw error;
+    return data as PublishTarget;
+  }
+  const store = await readLocalStore();
+  const idx = store.targets.findIndex(
+    (t) => t.id === target.id || (t.job_id === target.job_id && t.channel_id === target.channel_id)
+  );
+  if (idx === -1) {
+    store.targets.push(target);
+  } else {
+    store.targets[idx] = target;
+  }
+  await writeLocalStore(store);
+  return target;
+}
+
+export async function updatePublishTarget(
+  targetId: string,
+  patch: Partial<PublishTarget>
+): Promise<PublishTarget | null> {
+  const updatedAt = new Date().toISOString();
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from('publish_targets')
+      .update({ ...patch, updated_at: updatedAt })
+      .eq('id', targetId)
+      .select()
+      .maybeSingle();
+    if (error) throw error;
+    return (data as PublishTarget) || null;
+  }
+  const store = await readLocalStore();
+  const idx = store.targets.findIndex((t) => t.id === targetId);
+  if (idx === -1) return null;
+  store.targets[idx] = { ...store.targets[idx], ...patch, updated_at: updatedAt };
+  await writeLocalStore(store);
+  return store.targets[idx];
+}
+
+export async function cancelScheduledInstagramTarget(
+  targetId: string
+): Promise<{ ok: boolean; target?: PublishTarget; reason?: string }> {
+  const now = new Date().toISOString();
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from('publish_targets')
+      .update({ ig_status: 'cancelled', updated_at: now })
+      .eq('id', targetId)
+      .eq('ig_status', 'scheduled')
+      .select()
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) {
+      return { ok: false, reason: '이미 발행이 시작되었거나 취소할 수 없는 상태예요.' };
+    }
+    const target = data as PublishTarget;
+    const { data: remaining } = await supabase
+      .from('publish_targets')
+      .select('id')
+      .eq('job_id', target.job_id)
+      .eq('ig_status', 'scheduled')
+      .limit(1);
+    const defCh = await getDefaultChannel();
+    if (target.channel_id === defCh.id || !remaining || remaining.length === 0) {
+      await supabase
+        .from('publish_jobs')
+        .update({ ig_status: 'cancelled', updated_at: now })
+        .eq('id', target.job_id)
+        .eq('ig_status', 'scheduled');
+    }
+    return { ok: true, target };
+  }
+  const store = await readLocalStore();
+  const idx = store.targets.findIndex((t) => t.id === targetId);
+  if (idx === -1) return { ok: false, reason: '대상 작업을 찾을 수 없어요.' };
+  if (store.targets[idx].ig_status !== 'scheduled') {
+    return { ok: false, reason: '이미 발행이 시작되었거나 취소할 수 없는 상태예요.' };
+  }
+  store.targets[idx] = {
+    ...store.targets[idx],
+    ig_status: 'cancelled',
+    updated_at: now,
+  };
+  const target = store.targets[idx];
+  const hasOtherScheduled = store.targets.some(
+    (t) => t.job_id === target.job_id && t.ig_status === 'scheduled'
+  );
+  const defCh = store.channels.find((c) => c.is_default) || store.channels[0];
+  if (target.channel_id === defCh?.id || !hasOtherScheduled) {
+    const jIdx = store.jobs.findIndex((j) => j.id === target.job_id);
+    if (jIdx !== -1 && store.jobs[jIdx].ig_status === 'scheduled') {
+      store.jobs[jIdx] = { ...store.jobs[jIdx], ig_status: 'cancelled', updated_at: now };
+    }
+  }
+  await writeLocalStore(store);
+  return { ok: true, target };
 }
 
 export async function cancelScheduledInstagramJob(
   id: string
 ): Promise<{ ok: boolean; job?: PublishJob; reason?: string }> {
+  const now = new Date().toISOString();
   if (isSupabaseConfigured()) {
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase
       .from('publish_jobs')
-      .update({ ig_status: 'cancelled', updated_at: new Date().toISOString() })
+      .update({ ig_status: 'cancelled', updated_at: now })
       .eq('id', id)
       .eq('ig_status', 'scheduled')
       .select()
       .maybeSingle();
     if (error) throw error;
+    await supabase
+      .from('publish_targets')
+      .update({ ig_status: 'cancelled', updated_at: now })
+      .eq('job_id', id)
+      .eq('ig_status', 'scheduled');
     if (!data) {
       return { ok: false, reason: '이미 발행이 시작되었거나 취소할 수 없는 상태예요.' };
     }
@@ -136,10 +775,62 @@ export async function cancelScheduledInstagramJob(
   store.jobs[idx] = {
     ...store.jobs[idx],
     ig_status: 'cancelled',
-    updated_at: new Date().toISOString(),
+    updated_at: now,
   };
+  store.targets = store.targets.map((t) =>
+    t.job_id === id && t.ig_status === 'scheduled'
+      ? { ...t, ig_status: 'cancelled', updated_at: now }
+      : t
+  );
   await writeLocalStore(store);
   return { ok: true, job: store.jobs[idx] };
+}
+
+export async function listDueInstagramTargets(): Promise<Array<{ target: PublishTarget; job: PublishJob }>> {
+  const nowIso = new Date().toISOString();
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { data: targetRows, error } = await supabase
+      .from('publish_targets')
+      .select('*')
+      .eq('ig_status', 'scheduled')
+      .lte('ig_schedule_at', nowIso)
+      .limit(10);
+    if (error) throw error;
+    const targets = (targetRows || []) as PublishTarget[];
+    if (targets.length === 0) return [];
+    const jobIds = Array.from(new Set(targets.map((t) => t.job_id)));
+    const { data: jobRows, error: jobErr } = await supabase
+      .from('publish_jobs')
+      .select('*')
+      .in('id', jobIds);
+    if (jobErr) throw jobErr;
+    const jobMap = new Map<string, PublishJob>();
+    for (const j of (jobRows || []) as PublishJob[]) {
+      jobMap.set(j.id, j);
+    }
+    const pairs: Array<{ target: PublishTarget; job: PublishJob }> = [];
+    for (const target of targets) {
+      const job = jobMap.get(target.job_id);
+      if (job) pairs.push({ target, job });
+    }
+    return pairs;
+  }
+  const store = await readLocalStore();
+  const dueTargets = store.targets
+    .filter(
+      (t) =>
+        t.ig_status === 'scheduled' &&
+        t.ig_schedule_at &&
+        new Date(t.ig_schedule_at).getTime() <= Date.now()
+    )
+    .slice(0, 10);
+  const pairs: Array<{ target: PublishTarget; job: PublishJob }> = [];
+  for (const target of dueTargets) {
+    const job = store.jobs.find((j) => j.id === target.job_id);
+    if (job) pairs.push({ target, job });
+  }
+  return pairs;
 }
 
 export async function listDueInstagramJobs(): Promise<PublishJob[]> {
@@ -162,85 +853,4 @@ export async function listDueInstagramJobs(): Promise<PublishJob[]> {
       j.ig_schedule_at &&
       new Date(j.ig_schedule_at).getTime() <= Date.now()
   );
-}
-
-export async function saveSocialAccount(params: {
-  platform: 'youtube' | 'tiktok' | 'instagram';
-  platformUserId?: string | null;
-  accountName?: string | null;
-  accessToken: string;
-  refreshToken?: string | null;
-  expiresAt?: string | null;
-}): Promise<void> {
-  const record = {
-    platform: params.platform,
-    platform_user_id: params.platformUserId ?? null,
-    account_name: params.accountName ?? null,
-    access_token_enc: encryptToken(params.accessToken),
-    refresh_token_enc: params.refreshToken ? encryptToken(params.refreshToken) : null,
-    token_expires_at: params.expiresAt ?? null,
-    status: 'active' as const,
-    updated_at: new Date().toISOString(),
-  };
-
-  if (isSupabaseConfigured()) {
-    const supabase = getSupabaseAdmin();
-    const { error } = await supabase
-      .from('social_accounts')
-      .upsert(record, { onConflict: 'platform' });
-    if (error) throw error;
-    return;
-  }
-
-  const store = await readLocalStore();
-  store.accounts[params.platform] = record;
-  await writeLocalStore(store);
-}
-
-export async function getSocialAccount(platform: 'youtube' | 'tiktok' | 'instagram'): Promise<{
-  platformUserId: string | null;
-  accessToken: string;
-  refreshToken: string | null;
-  expiresAt: string | null;
-  status: 'active' | 'needs_reauth';
-} | null> {
-  if (isSupabaseConfigured()) {
-    const supabase = getSupabaseAdmin();
-    const { data, error } = await supabase
-      .from('social_accounts')
-      .select('*')
-      .eq('platform', platform)
-      .maybeSingle();
-    if (error || !data) return null;
-    return {
-      platformUserId: data.platform_user_id,
-      accessToken: decryptToken(data.access_token_enc),
-      refreshToken: data.refresh_token_enc ? decryptToken(data.refresh_token_enc) : null,
-      expiresAt: data.token_expires_at,
-      status: data.status,
-    };
-  }
-  const store = await readLocalStore();
-  const acc = store.accounts[platform];
-  if (!acc) return null;
-  return {
-    platformUserId: acc.platform_user_id ?? null,
-    accessToken: decryptToken(acc.access_token_enc),
-    refreshToken: acc.refresh_token_enc ? decryptToken(acc.refresh_token_enc) : null,
-    expiresAt: acc.token_expires_at ?? null,
-    status: acc.status,
-  };
-}
-
-export async function getAccountStatuses(): Promise<SocialAccountStatus> {
-  const [yt, tt, ig] = await Promise.all([
-    getSocialAccount('youtube'),
-    getSocialAccount('tiktok'),
-    getSocialAccount('instagram'),
-  ]);
-  return {
-    youtube: Boolean(yt && yt.status === 'active'),
-    tiktok: Boolean(tt && tt.status === 'active'),
-    instagram: Boolean(ig && ig.status === 'active'),
-  };
 }
