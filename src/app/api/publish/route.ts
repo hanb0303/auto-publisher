@@ -18,6 +18,7 @@ export const maxDuration = 60;
 
 interface TargetInput {
   channelId: string;
+  lang: LangKey;
   ytEnabled: boolean;
   ttEnabled: boolean;
   igEnabled: boolean;
@@ -81,6 +82,7 @@ export async function POST(req: NextRequest) {
       rawTargets = [
         {
           channelId: defChannel.id,
+          lang: body.lang,
           ytEnabled: Boolean(body.ytEnabled),
           ttEnabled: Boolean(body.ttEnabled),
           igEnabled: Boolean(body.igEnabled),
@@ -96,15 +98,17 @@ export async function POST(req: NextRequest) {
 
     const targetsInput: TargetInput[] = rawTargets.map((t) => {
       const igEnabled = Boolean(t.igEnabled);
-      const igLang = (['ko', 'zh', 'en'].includes(String(t.igLang)) ? String(t.igLang) : 'ko') as LangKey;
+      const rawLang = String(t.lang ?? t.igLang ?? 'ko');
+      const lang = (['ko', 'zh', 'en'].includes(rawLang) ? rawLang : 'ko') as LangKey;
       const igScheduleAt =
         igEnabled && t.igScheduleAt ? new Date(String(t.igScheduleAt)).toISOString() : null;
       return {
         channelId: String(t.channelId),
+        lang,
         ytEnabled: Boolean(t.ytEnabled),
         ttEnabled: Boolean(t.ttEnabled),
         igEnabled,
-        igLang,
+        igLang: lang,
         igScheduleAt,
       };
     });
@@ -153,7 +157,7 @@ export async function POST(req: NextRequest) {
         tt_enabled: firstIn.ttEnabled,
         tt_status: firstIn.ttEnabled ? 'pending' : 'skipped',
         ig_enabled: firstIn.igEnabled,
-        ig_lang: firstIn.igLang,
+        ig_lang: firstIn.lang,
         ig_schedule_at: firstIn.igScheduleAt,
         ig_status: firstIn.igEnabled ? 'scheduled' : 'skipped',
         created_at: now,
@@ -180,14 +184,15 @@ export async function POST(req: NextRequest) {
         id: existing?.id || crypto.randomUUID(),
         job_id: savedJob.id,
         channel_id: t.channelId,
+        lang: t.lang,
         yt_enabled: ytDone ? true : t.ytEnabled,
         yt_status: ytDone
           ? 'completed'
           : !t.ytEnabled
-            ? 'skipped'
-            : canYt
-              ? 'uploading'
-              : 'failed',
+          ? 'skipped'
+          : canYt
+          ? 'uploading'
+          : 'failed',
         yt_video_id: ytDone ? existing?.yt_video_id ?? null : null,
         yt_error:
           !ytDone && t.ytEnabled && !canYt
@@ -199,10 +204,10 @@ export async function POST(req: NextRequest) {
         tt_status: ttDone
           ? 'completed'
           : !t.ttEnabled
-            ? 'skipped'
-            : canTt
-              ? 'uploading'
-              : 'failed',
+          ? 'skipped'
+          : canTt
+          ? 'uploading'
+          : 'failed',
         tt_publish_id: ttDone ? existing?.tt_publish_id ?? null : null,
         tt_error:
           !ttDone && t.ttEnabled && !canTt
@@ -211,12 +216,12 @@ export async function POST(req: NextRequest) {
               : 'R2 스토리지 설정이 필요해요.'
             : null,
         ig_enabled: igDone ? true : t.igEnabled,
-        ig_lang: igDone ? existing?.ig_lang || t.igLang : t.igLang,
+        ig_lang: igDone ? existing?.ig_lang || t.lang : t.lang,
         ig_schedule_at: igDone
           ? existing?.ig_schedule_at ?? t.igScheduleAt
           : t.igEnabled
-            ? t.igScheduleAt
-            : null,
+          ? t.igScheduleAt
+          : null,
         ig_status: igDone ? 'published' : t.igEnabled ? 'scheduled' : 'skipped',
         ig_media_id: igDone ? existing?.ig_media_id ?? null : null,
         ig_error: null,
@@ -233,6 +238,7 @@ export async function POST(req: NextRequest) {
               channelId: t.channelId,
               r2ObjectKey,
               captions,
+              lang: t.lang,
             });
             await updatePublishTarget(targetRow.id, {
               yt_status: 'completed',
@@ -255,6 +261,7 @@ export async function POST(req: NextRequest) {
               channelId: t.channelId,
               r2ObjectKey,
               captions,
+              lang: t.lang,
             });
             await updatePublishTarget(targetRow.id, {
               tt_status: 'completed',
