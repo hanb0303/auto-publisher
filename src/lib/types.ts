@@ -18,6 +18,7 @@ export interface Channel {
   id: string;
   name: string;
   color: string;
+  default_lang?: LangKey;
   is_default: boolean;
   created_at: string;
   updated_at: string;
@@ -33,6 +34,7 @@ export interface PublishTarget {
   id: string;
   job_id: string;
   channel_id: string;
+  lang?: LangKey;
   yt_enabled: boolean;
   yt_status: PlatformUploadStatus;
   yt_video_id?: string | null;
