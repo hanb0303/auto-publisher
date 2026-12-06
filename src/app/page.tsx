@@ -100,7 +100,7 @@ export default function HomePage() {
   const [jobs, setJobs] = useState<PublishJob[]>([]);
   const [latestJob, setLatestJob] = useState<PublishJob | null>(null);
 
-  const [view, setView] = useState<'composer' | 'result' | 'history'>('composer');
+  const [view, setView] = useState<'composer' | 'result' | 'history'>('history');
   const [filterChannelId, setFilterChannelId] = useState<string>('all');
 
   const [showChannelsModal, setShowChannelsModal] = useState(false);
@@ -757,7 +757,10 @@ export default function HomePage() {
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
-              onClick={() => setView('composer')}
+              onClick={() => {
+                refreshJobs();
+                setView('history');
+              }}
               className="text-base font-bold shrink-0"
             >
               자동 발행
@@ -775,7 +778,11 @@ export default function HomePage() {
             <button
               type="button"
               onClick={resetComposer}
-              className="text-xs font-semibold px-3 py-1.5 rounded-full bg-[#3182F6]/10 text-[#3182F6] hover:bg-[#3182F6]/15 transition"
+              className={`text-xs font-semibold px-3 py-1.5 rounded-full transition ${
+                view === 'composer'
+                  ? 'bg-[#3182F6] text-white'
+                  : 'bg-[#3182F6]/10 text-[#3182F6] hover:bg-[#3182F6]/15'
+              }`}
             >
               + 새 영상
             </button>
@@ -783,12 +790,12 @@ export default function HomePage() {
               type="button"
               onClick={() => {
                 refreshJobs();
-                setView(view === 'history' ? (latestJob ? 'result' : 'composer') : 'history');
+                setView('history');
               }}
               className={`text-xs font-semibold px-3 py-1.5 rounded-full transition ${
                 view === 'history'
                   ? 'bg-[#3182F6] text-white'
-                  : 'bg-[var(--secondary)] text-[var(--fg)]'
+                  : 'bg-[var(--secondary)] text-[var(--fg)] hover:bg-black/[0.08] dark:hover:bg-white/[0.12]'
               }`}
             >
               프로젝트 ({jobs.length})
@@ -797,11 +804,21 @@ export default function HomePage() {
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 lg:pt-8 pb-32 lg:pb-12 space-y-6">
+      <main className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 lg:pt-8 pb-32 lg:pb-12 space-y-6">
         {/* ==================== COMPOSER VIEW ==================== */}
         {view === 'composer' && (
           <section className="space-y-5">
             <div>
+              <button
+                type="button"
+                onClick={() => {
+                  refreshJobs();
+                  setView('history');
+                }}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--muted)] hover:text-[var(--fg)] mb-2 transition"
+              >
+                ← 프로젝트 보드
+              </button>
               <h1 className="text-[26px] font-bold leading-snug tracking-tight">
                 영상 하나, 채널별 ON/OFF로 한 번에
               </h1>
@@ -1612,10 +1629,10 @@ export default function HomePage() {
               </div>
               <button
                 type="button"
-                onClick={() => setView(latestJob ? 'result' : 'composer')}
-                className="text-xs font-semibold text-[var(--muted)] py-1.5 px-2"
+                onClick={resetComposer}
+                className="shrink-0 inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-[#3182F6] text-white text-sm font-semibold shadow-sm hover:bg-[#1B64DA] transition active:scale-[0.98]"
               >
-                닫기
+                + 새 영상 만들기
               </button>
             </div>
 
