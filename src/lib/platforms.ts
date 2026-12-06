@@ -7,8 +7,9 @@ import { createDownloadPresignedUrl, getPublicMediaUrl, isR2Configured } from '.
 export async function uploadToYouTubePrivate(params: {
   r2ObjectKey: string;
   captions: CaptionsMap;
+  channelId?: string;
 }): Promise<{ videoId: string }> {
-  const acc = await getSocialAccount('youtube');
+  const acc = await getSocialAccount('youtube', params.channelId);
   if (!acc) {
     throw new Error('유튜브 계정이 연결되어 있지 않아요.');
   }
@@ -79,8 +80,8 @@ export async function uploadToYouTubePrivate(params: {
   return { videoId: res.data.id };
 }
 
-async function ensureFreshTikTokToken(): Promise<string> {
-  const acc = await getSocialAccount('tiktok');
+async function ensureFreshTikTokToken(channelId?: string): Promise<string> {
+  const acc = await getSocialAccount('tiktok', channelId);
   if (!acc) throw new Error('틱톡 계정이 연결되어 있지 않아요.');
 
   const expiresAt = acc.expiresAt ? new Date(acc.expiresAt).getTime() : 0;
@@ -106,6 +107,7 @@ async function ensureFreshTikTokToken(): Promise<string> {
     throw new Error('틱톡 토큰 갱신에 실패했어요. 다시 연결해 주세요.');
   }
   await saveSocialAccount({
+    channelId,
     platform: 'tiktok',
     accessToken: json.access_token,
     refreshToken: json.refresh_token || acc.refreshToken,
@@ -117,8 +119,9 @@ async function ensureFreshTikTokToken(): Promise<string> {
 export async function uploadToTikTokPrivate(params: {
   r2ObjectKey: string;
   captions: CaptionsMap;
+  channelId?: string;
 }): Promise<{ publishId: string }> {
-  const accessToken = await ensureFreshTikTokToken();
+  const accessToken = await ensureFreshTikTokToken(params.channelId);
   const publicUrl = getPublicMediaUrl(params.r2ObjectKey);
   if (!publicUrl) {
     throw new Error('틱톡 PULL_FROM_URL을 위해 R2_PUBLIC_BASE_URL 설정이 필요해요.');
@@ -160,8 +163,9 @@ export async function uploadToTikTokPrivate(params: {
 export async function publishToInstagramReels(params: {
   r2ObjectKey: string;
   caption: string;
+  channelId?: string;
 }): Promise<{ mediaId: string }> {
-  const acc = await getSocialAccount('instagram');
+  const acc = await getSocialAccount('instagram', params.channelId);
   if (!acc || !acc.platformUserId) {
     throw new Error('인스타그램 비즈니스 계정이 연결되어 있지 않아요.');
   }
