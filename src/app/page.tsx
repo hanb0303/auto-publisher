@@ -4,7 +4,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import type {
   CaptionsMap,
   Channel,
-  LangKey,
   Platform,
   ProjectOverallStatus,
   PublishJob,
@@ -13,45 +12,30 @@ import type {
 
 interface ChannelConfig {
   enabled: boolean;
-  lang: LangKey;
   ytEnabled: boolean;
   ttEnabled: boolean;
   igEnabled: boolean;
-  igLang: LangKey;
   igScheduleAt: string;
 }
 
 interface LocalDraftV2 {
   projectName: string;
-  captions: CaptionsMap;
+  captionTitle: string;
+  captionBody: string;
+  captions?: CaptionsMap;
   channelConfigs: Record<string, ChannelConfig>;
 }
-
-const INITIAL_CAPTIONS: CaptionsMap = {
-  ko: { title: '', body: '' },
-  zh: { title: '', body: '' },
-  en: { title: '', body: '' },
-};
 
 const DRAFT_STORAGE_KEY = 'auto_publisher_draft_v2';
 const CHANNEL_COLORS = ['#3182F6', '#00B493', '#FF6B00', '#8B5CF6', '#EC4899', '#EF4444'];
 
-const LANG_LABELS: Record<LangKey, string> = {
-  ko: '한국어',
-  zh: '中文',
-  en: 'EN',
-};
-
 function defaultConfigForChannel(ch: Channel, index: number): ChannelConfig {
   const isPrimary = ch.is_default || index === 0;
-  const defaultLang: LangKey = ch.default_lang || 'ko';
   return {
     enabled: isPrimary,
-    lang: defaultLang,
     ytEnabled: true,
     ttEnabled: true,
     igEnabled: false,
-    igLang: defaultLang,
     igScheduleAt: '',
   };
 }
@@ -77,9 +61,8 @@ function computeQuickSchedule(addDays: number, hour: number): string {
 export default function HomePage() {
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [projectName, setProjectName] = useState('');
-  const [activeLang, setActiveLang] = useState<LangKey>('ko');
-  const [captionLayoutMode, setCaptionLayoutMode] = useState<'tabs' | 'compare'>('tabs');
-  const [captions, setCaptions] = useState<CaptionsMap>(INITIAL_CAPTIONS);
+  const [captionTitle, setCaptionTitle] = useState('');
+  const [captionBody, setCaptionBody] = useState('');
 
   const [selectedFile, setSelectedFile] = useState<{ name: string; size: number } | null>(null);
   const [r2ObjectKey, setR2ObjectKey] = useState<string | null>(null);
@@ -106,10 +89,7 @@ export default function HomePage() {
   const [showChannelsModal, setShowChannelsModal] = useState(false);
   const [newChannelName, setNewChannelName] = useState('');
   const [newChannelColor, setNewChannelColor] = useState(CHANNEL_COLORS[0]);
-  const [newChannelDefaultLang, setNewChannelDefaultLang] = useState<LangKey>('ko');
   const [isCreatingChannel, setIsCreatingChannel] = useState(false);
-
-  const [showTranslateModal, setShowTranslateModal] = useState(false);
   const [isTranslating, setIsTranslating] = useState(false);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -137,21 +117,34 @@ export default function HomePage() {
       if (saved) {
         const parsed = JSON.parse(saved) as Partial<LocalDraftV2>;
         if (typeof parsed.projectName === 'string') setProjectName(parsed.projectName);
-        if (parsed.captions?.ko && parsed.captions?.zh && parsed.captions?.en) {
-          setCaptions(parsed.captions);
-        }
-        if (parsed.channelConfigs && typeof parsed.channelConfigs === 'object') {
-          const normalized: Record<string, ChannelConfig> = {};
-          for (const [cid, cfg] of Object.entries(parsed.channelConfigs)) {
-            if (cfg && typeof cfg === 'object') {
-              normalized[cid] = {
-                ...cfg,
-                lang: cfg.lang || cfg.igLang || 'ko',
-                igLang: cfg.igLang || cfg.lang || 'ko',
-              };
-            }
+        if (typeof parsed.captionTitle === 'string') {
+            setCaptionTitle(parsed.captionTitle);
+          } else if (parsed.captions) {
+            setCaptionTitle(
+              parsed.captions.ko?.title || parsed.captions.en?.title || parsed.captions.zh?.title || ''
+            );
           }
-          setChannelConfigs(normalized);
+          if (typeof parsed.captionBody === 'string') {
+            setCaptionBody(parsed.captionBody);
+          } else if (parsed.captions) {
+            setCaptionBody(
+              parsed.captions.ko?.body || parsed.captions.en?.body || parsed.captions.zh?.body || ''
+            );
+          }
+          if (parsed.channelConfigs && typeof parsed.channelConfigs === 'object') {
+            const normalized: Record<string, ChannelConfig> = {};
+            for (const [cid, cfg] of Object.entries(parsed.channelConfigs)) {
+              if (cfg && typeof cfg === 'object') {
+                normalized[cid] = {
+                  enabled: Boolean(cfg.enabled),
+                  ytEnabled: Boolean(cfg.ytEnabled),
+                  ttEnabled: Boolean(cfg.ttEnabled),
+                  igEnabled: Boolean(cfg.igEnabled),
+                  igScheduleAt: typeof cfg.igScheduleAt === 'string' ? cfg.igScheduleAt : '',
+                };
+              }
+            }
+            setChannelConfigs(normalized);
         }
       }
     } catch {
@@ -178,16 +171,16 @@ export default function HomePage() {
   useEffect(() => {
     if (!draftLoadedRef.current || activeJobId !== null) return;
     try {
-      const payload: LocalDraftV2 = { projectName, captions, channelConfigs };
+      const payload: LocalDraftV2 = { projectName, captionTitle, captionBody, channelConfigs };
       localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // ignore storage quota errors
     }
-  }, [activeJobId, projectName, captions, channelConfigs]);
+  }, [activeJobId, projectName, captionTitle, captionBody, channelConfigs]);
 
   useEffect(() => {
     autoGrow();
-  }, [activeLang, captions, captionLayoutMode]);
+  }, [captionBody]);
 
   // Poll job statuses while on result view if any target or job is pending/uploading
   useEffect(() => {
@@ -273,7 +266,7 @@ export default function HomePage() {
         prev[channelId] ||
         (ch
           ? defaultConfigForChannel(ch, idx)
-          : { enabled: false, lang: 'ko' as LangKey, ytEnabled: true, ttEnabled: true, igEnabled: false, igLang: 'ko' as LangKey, igScheduleAt: '' });
+          : { enabled: false, ytEnabled: true, ttEnabled: true, igEnabled: false, igScheduleAt: '' });
       const updated = { ...base, ...patch };
       if (patch.igEnabled && !updated.igScheduleAt) {
         updated.igScheduleAt = computeQuickSchedule(0, 19);
@@ -366,49 +359,40 @@ export default function HomePage() {
     }
   }
 
-  function updateCaptionForLang(lang: LangKey, field: 'title' | 'body', value: string) {
-    setCaptions((prev) => ({
-      ...prev,
-      [lang]: { ...prev[lang], [field]: value },
-    }));
+  function buildPackedCaptions(): CaptionsMap {
+    return {
+      ko: { title: captionTitle, body: captionBody },
+      zh: { title: '', body: '' },
+      en: { title: '', body: '' },
+    };
   }
 
-  function updateCaption(field: 'title' | 'body', value: string) {
-    updateCaptionForLang(activeLang, field, value);
-  }
-
-  async function runAutoTranslate() {
-    setShowTranslateModal(false);
+  async function handleTranslateToEnglish() {
+    if (!captionTitle.trim() && !captionBody.trim()) {
+      showToast('변환할 제목이나 본문을 먼저 입력해 주세요');
+      return;
+    }
     setIsTranslating(true);
     try {
       const res = await fetch('/api/translate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title: captions.ko.title,
-          body: captions.ko.body,
+          title: captionTitle,
+          body: captionBody,
         }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || '번역에 실패했어요');
-      setCaptions((prev) => ({
-        ...prev,
-        zh: json.zh || prev.zh,
-        en: json.en || prev.en,
-      }));
-      showToast('국문 내용을 기준으로 중문·영문을 채웠어요');
+      if (json.en) {
+        if (typeof json.en.title === 'string') setCaptionTitle(json.en.title);
+        if (typeof json.en.body === 'string') setCaptionBody(json.en.body);
+      }
+      showToast('영문으로 변환했어요');
     } catch (err) {
       showToast(err instanceof Error ? err.message : '번역에 실패했어요');
     } finally {
       setIsTranslating(false);
-    }
-  }
-
-  function handleTranslateClick() {
-    if (captions.zh.title.trim() || captions.zh.body.trim() || captions.en.title.trim() || captions.en.body.trim()) {
-      setShowTranslateModal(true);
-    } else {
-      runAutoTranslate();
     }
   }
 
@@ -425,7 +409,8 @@ export default function HomePage() {
     setActiveJobId(job.id);
     setLatestJob(job);
     setProjectName(job.project_name || '');
-    setCaptions(job.captions || INITIAL_CAPTIONS);
+    setCaptionTitle(job.captions?.ko?.title || job.captions?.en?.title || job.captions?.zh?.title || '');
+    setCaptionBody(job.captions?.ko?.body || job.captions?.en?.body || job.captions?.zh?.body || '');
     if (job.r2_object_key) {
       setSelectedFile({ name: job.video_filename || 'video.mp4', size: job.file_size || 0 });
       setR2ObjectKey(job.r2_object_key);
@@ -447,8 +432,6 @@ export default function HomePage() {
           ytEnabled: target.yt_enabled,
           ttEnabled: target.tt_enabled,
           igEnabled: target.ig_enabled,
-          lang: target.lang || target.ig_lang || ch.default_lang || 'ko',
-          igLang: target.ig_lang || target.lang || ch.default_lang || 'ko',
           igScheduleAt: target.ig_schedule_at ? toDatetimeLocal(target.ig_schedule_at) : '',
         };
       } else if (
@@ -461,8 +444,6 @@ export default function HomePage() {
           ytEnabled: job.yt_enabled,
           ttEnabled: job.tt_enabled,
           igEnabled: job.ig_enabled,
-          lang: job.ig_lang || ch.default_lang || 'ko',
-          igLang: job.ig_lang || ch.default_lang || 'ko',
           igScheduleAt: job.ig_schedule_at ? toDatetimeLocal(job.ig_schedule_at) : '',
         };
       } else {
@@ -471,8 +452,6 @@ export default function HomePage() {
           ytEnabled: true,
           ttEnabled: true,
           igEnabled: false,
-          lang: ch.default_lang || 'ko',
-          igLang: ch.default_lang || 'ko',
           igScheduleAt: '',
         };
       }
@@ -486,7 +465,8 @@ export default function HomePage() {
     clearVideo(false);
     setActiveJobId(null);
     setProjectName('');
-    setCaptions(INITIAL_CAPTIONS);
+    setCaptionTitle('');
+    setCaptionBody('');
     setLatestJob(null);
     const fresh: Record<string, ChannelConfig> = {};
     channels.forEach((ch, idx) => {
@@ -510,7 +490,7 @@ export default function HomePage() {
         video_filename: selectedFile?.name || '문구_전용_초안.mp4',
         r2_object_key: r2ObjectKey,
         file_size: selectedFile?.size || 0,
-        captions,
+        captions: buildPackedCaptions(),
       };
       const res = await fetch(activeJobId ? `/api/jobs/${activeJobId}` : '/api/jobs', {
         method: activeJobId ? 'PATCH' : 'POST',
@@ -581,8 +561,7 @@ export default function HomePage() {
         ytEnabled: config.ytEnabled,
         ttEnabled: config.ttEnabled,
         igEnabled: config.igEnabled,
-        lang: config.lang,
-        igLang: config.lang,
+        lang: 'ko',
         igScheduleAt:
           config.igEnabled && config.igScheduleAt
             ? new Date(config.igScheduleAt).toISOString()
@@ -598,7 +577,7 @@ export default function HomePage() {
           videoFilename: selectedFile?.name || '문구_전용_저장.mp4',
           r2ObjectKey,
           fileSize: selectedFile?.size || 0,
-          captions,
+          captions: buildPackedCaptions(),
           targets: targetsPayload,
         }),
       });
@@ -670,12 +649,11 @@ export default function HomePage() {
       const res = await fetch('/api/channels', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: newChannelName.trim(), color: newChannelColor, default_lang: newChannelDefaultLang }),
+        body: JSON.stringify({ name: newChannelName.trim(), color: newChannelColor }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || '채널 추가에 실패했어요');
       setNewChannelName('');
-      setNewChannelDefaultLang('ko');
       await refreshStatus();
       showToast('새 채널을 추가했어요');
     } catch (err) {
@@ -685,33 +663,6 @@ export default function HomePage() {
     }
   }
 
-  async function handleUpdateChannelDefaultLang(channelId: string, default_lang: LangKey) {
-    try {
-      const res = await fetch(`/api/channels/${channelId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ default_lang }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || '기본 언어 변경에 실패했어요');
-      setChannelConfigs((prev) => {
-        const existing = prev[channelId];
-        if (!existing) return prev;
-        return {
-          ...prev,
-          [channelId]: {
-            ...existing,
-            lang: default_lang,
-            igLang: default_lang,
-          },
-        };
-      });
-      await refreshStatus();
-      showToast(`기본 언어를 ${LANG_LABELS[default_lang]}(으)로 변경했어요`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '기본 언어 변경에 실패했어요');
-    }
-  }
 
   async function handleDeleteChannel(channelId: string) {
     try {
@@ -741,7 +692,6 @@ export default function HomePage() {
     }
   }
 
-  const zhTitleLen = captions.zh.title.length;
   const activeJobObj = activeJobId ? jobs.find((j) => j.id === activeJobId) || latestJob : null;
   const channelMap = new Map(channels.map((c) => [c.id, c]));
   const filteredJobs =
@@ -931,203 +881,80 @@ export default function HomePage() {
                   )}
                 </div>
 
-                {/* 2. Language Tabs & Captions */}
-                <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-6 space-y-5">
-                  <div className="flex flex-wrap items-center justify-between gap-2.5">
-                    <div className="flex items-center gap-2">
-                      {captionLayoutMode === 'tabs' ? (
-                        <div className="inline-flex p-1 rounded-full bg-[var(--secondary)]">
-                          {(['ko', 'zh', 'en'] as LangKey[]).map((lang) => (
-                            <button
-                              key={lang}
-                              type="button"
-                              onClick={() => setActiveLang(lang)}
-                              className={`px-4 py-1.5 rounded-full text-xs font-semibold transition ${
-                                activeLang === lang ? 'bg-[#3182F6] text-white' : 'text-[var(--fg)]'
-                              }`}
-                            >
-                              {lang === 'ko' ? '국문' : lang === 'zh' ? '중문' : '영문'}
-                            </button>
-                          ))}
-                        </div>
-                      ) : (
-                        <span className="text-xs font-semibold text-[var(--muted)]">
-                          국문 · 중문 · 영문 한눈에 보기
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCaptionLayoutMode((prev) => (prev === 'tabs' ? 'compare' : 'tabs'))
-                        }
-                        className="hidden lg:inline-flex items-center px-3 py-1.5 rounded-full bg-[var(--secondary)] text-xs font-semibold text-[var(--fg)] hover:opacity-85 transition"
-                      >
-                        {captionLayoutMode === 'compare' ? '탭 보기' : '3단 비교'}
-                      </button>
-                    </div>
+                {/* 2. Single Caption Card */}
+              <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <h2 className="text-[17px] font-bold tracking-tight">제목 및 본문</h2>
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={handleTranslateClick}
+                      onClick={handleTranslateToEnglish}
                       disabled={isTranslating}
-                      className="text-xs font-semibold text-[#3182F6] py-1.5 px-2 -mr-2 disabled:opacity-50"
+                      className="px-3 py-1.5 rounded-full bg-[#3182F6]/10 text-xs font-semibold text-[#3182F6] hover:bg-[#3182F6]/15 transition disabled:opacity-50"
                     >
-                      {isTranslating ? '번역 중...' : '국문 기준으로 자동 번역'}
+                      {isTranslating ? '변환 중...' : '영문으로 변환'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        copyText(
+                          `${captionTitle}\n\n${captionBody}`.trim(),
+                          '제목과 본문을 복사했어요'
+                        )
+                      }
+                      className="px-3 py-1.5 rounded-full bg-[var(--secondary)] text-xs font-semibold text-[var(--fg)] hover:opacity-80 transition"
+                    >
+                      전체 복사
                     </button>
                   </div>
+                </div>
 
-                  {captionLayoutMode === 'compare' ? (
-                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
-                      {(['ko', 'zh', 'en'] as LangKey[]).map((lang) => {
-                        const langLabel = lang === 'ko' ? '국문' : lang === 'zh' ? '중문' : '영문';
-                        const titleLen = captions[lang].title.length;
-                        return (
-                          <div
-                            key={lang}
-                            className="rounded-2xl bg-[var(--bg)] border border-[var(--border)] p-4 space-y-3 flex flex-col"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="text-xs font-bold">{langLabel}</span>
-                                {lang === 'zh' && (
-                                  <span
-                                    className={`text-[11px] tabular-nums font-medium ${
-                                      titleLen > 20 ? 'text-[#F04452] font-bold' : 'text-[#00B493]'
-                                    }`}
-                                  >
-                                    {titleLen}/20
-                                  </span>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  copyText(
-                                    `${captions[lang].title}\n\n${captions[lang].body}`.trim(),
-                                    `${langLabel} 제목과 문구를 복사했어요`
-                                  )
-                                }
-                                className="text-[11px] font-semibold text-[#3182F6] shrink-0"
-                              >
-                                전체 복사
-                              </button>
-                            </div>
-
-                            <div className="space-y-1">
-                              <div className="flex items-center justify-between">
-                                <label className="text-[11px] font-semibold text-[var(--muted)]">제목</label>
-                                <button
-                                  type="button"
-                                  onClick={() => copyText(captions[lang].title, '제목을 복사했어요')}
-                                  className="text-[11px] font-semibold text-[#3182F6]"
-                                >
-                                  복사
-                                </button>
-                              </div>
-                              <input
-                                type="text"
-                                value={captions[lang].title}
-                                onChange={(e) => updateCaptionForLang(lang, 'title', e.target.value)}
-                                placeholder={`${langLabel} 제목`}
-                                className="w-full rounded-xl bg-[var(--surface)] border border-[var(--border)] px-3 py-2 text-xs font-medium focus:outline-none focus:border-[#3182F6]"
-                              />
-                            </div>
-
-                            <div className="space-y-1 flex-1 flex flex-col">
-                              <div className="flex items-center justify-between">
-                                <label className="text-[11px] font-semibold text-[var(--muted)]">문구</label>
-                                <button
-                                  type="button"
-                                  onClick={() => copyText(captions[lang].body, '문구를 복사했어요')}
-                                  className="text-[11px] font-semibold text-[#3182F6]"
-                                >
-                                  복사
-                                </button>
-                              </div>
-                              <textarea
-                                rows={7}
-                                value={captions[lang].body}
-                                onChange={(e) => updateCaptionForLang(lang, 'body', e.target.value)}
-                                placeholder={`${langLabel} 본문과 해시태그`}
-                                className="w-full flex-1 rounded-xl bg-[var(--surface)] border border-[var(--border)] p-3 text-xs leading-relaxed resize-y focus:outline-none focus:border-[#3182F6]"
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
+                  
                     <div className="space-y-4">
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            <label className="text-xs font-semibold text-[var(--muted)]">제목</label>
-                            {activeLang === 'zh' && (
-                              <span
-                                className={`text-xs tabular-nums font-medium ${
-                                  zhTitleLen > 20 ? 'text-[#F04452] font-bold' : 'text-[#00B493]'
-                                }`}
-                              >
-                                {zhTitleLen} / 20 (샤오홍슈)
-                              </span>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => copyText(captions[activeLang].title, '제목을 복사했어요')}
-                            className="text-xs font-semibold text-[#3182F6] py-1 px-2 -mr-2"
-                          >
-                            제목 복사
-                          </button>
-                        </div>
-                        <input
-                          type="text"
-                          value={captions[activeLang].title}
-                          onChange={(e) => updateCaption('title', e.target.value)}
-                          placeholder="제목을 입력하거나 붙여넣으세요"
-                          className="w-full rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:border-[#3182F6]"
-                        />
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <label className="text-xs font-semibold text-[var(--muted)]">문구</label>
-                          <button
-                            type="button"
-                            onClick={() => copyText(captions[activeLang].body, '문구를 복사했어요')}
-                            className="text-xs font-semibold text-[#3182F6] py-1 px-2 -mr-2"
-                          >
-                            문구 복사
-                          </button>
-                        </div>
-                        <textarea
-                          ref={bodyTextareaRef}
-                          rows={3}
-                          value={captions[activeLang].body}
-                          onChange={(e) => {
-                            updateCaption('body', e.target.value);
-                            autoGrow();
-                          }}
-                          placeholder="본문과 해시태그를 입력하거나 붙여넣으세요"
-                          className="w-full rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 text-sm leading-relaxed resize-none overflow-hidden focus:outline-none focus:border-[#3182F6]"
-                        />
-                      </div>
-
-                      <div className="pt-1 flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            copyText(
-                              `${captions[activeLang].title}\n\n${captions[activeLang].body}`.trim(),
-                              '제목과 문구를 복사했어요'
-                            )
-                          }
-                          className="px-3.5 py-2 rounded-xl bg-[var(--secondary)] text-xs font-semibold hover:opacity-80 transition"
-                        >
-                          현재 언어 제목+문구 복사
-                        </button>
-                      </div>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold text-[var(--muted)]">제목</label>
+                      <button
+                        type="button"
+                        onClick={() => copyText(captionTitle, '제목을 복사했어요')}
+                        className="text-xs font-semibold text-[#3182F6] py-1 px-2 -mr-2"
+                      >
+                        제목 복사
+                      </button>
                     </div>
-                  )}
+                    <input
+                      type="text"
+                      value={captionTitle}
+                      onChange={(e) => setCaptionTitle(e.target.value)}
+                      placeholder="제목 입력"
+                      className="w-full rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:border-[#3182F6]"
+                    />
+                  </div>
+
+                      <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold text-[var(--muted)]">본문</label>
+                      <button
+                        type="button"
+                        onClick={() => copyText(captionBody, '본문을 복사했어요')}
+                        className="text-xs font-semibold text-[#3182F6] py-1 px-2 -mr-2"
+                      >
+                        본문 복사
+                      </button>
+                    </div>
+                    <textarea
+                      ref={bodyTextareaRef}
+                      rows={4}
+                      value={captionBody}
+                      onChange={(e) => {
+                        setCaptionBody(e.target.value);
+                        autoGrow();
+                      }}
+                      placeholder="본문 및 해시태그 입력"
+                      className="w-full rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 text-sm leading-relaxed resize-none overflow-hidden focus:outline-none focus:border-[#3182F6]"
+                    />
+                  </div>
+                </div>
                 </div>
               </div>
 
@@ -1278,27 +1105,6 @@ export default function HomePage() {
                             {/* Per-channel platform rows when enabled */}
                             {cfg.enabled && (
                               <div className="space-y-1 pt-2 border-t border-black/[0.06] dark:border-white/[0.08]">
-                                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
-                        <span className="text-[13px] font-medium text-[var(--muted)]">
-                          발행 언어
-                        </span>
-                        <div className="inline-flex rounded-lg bg-black/[0.05] dark:bg-white/[0.08] p-0.5">
-                          {(['ko', 'zh', 'en'] as LangKey[]).map((l) => (
-                            <button
-                              key={l}
-                              type="button"
-                              onClick={() => updateChannelConfig(ch.id, { lang: l, igLang: l })}
-                              className={`px-2.5 py-1 rounded-md text-[12px] font-semibold transition-all ${
-                                cfg.lang === l
-                                  ? 'bg-[var(--surface)] text-[var(--fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
-                                  : 'text-[var(--muted)] hover:text-[var(--fg)]'
-                              }`}
-                            >
-                              {LANG_LABELS[l]}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
                       {platformRows.map((row) => (
                                   <div key={row.key}>
                                     <div
@@ -1363,7 +1169,7 @@ export default function HomePage() {
                                     {row.key === 'instagram' && cfg.igEnabled && (
                                       <div className="rounded-xl bg-[var(--surface)] border border-black/[0.06] dark:border-white/[0.08] p-3 mt-1 space-y-2.5">
                                         <div className="text-[11px] font-medium text-[var(--muted)]">
-                                          예약 시간 ({LANG_LABELS[cfg.lang]} 캡션)
+                                          예약 시간
                                         </div>
                                         <div className="flex flex-wrap gap-1.5">
                                           <button
@@ -1502,9 +1308,6 @@ export default function HomePage() {
                             style={{ backgroundColor: ch?.color || '#3182F6' }}
                           />
                           <span className="text-sm font-bold">{ch?.name || '채널'}</span>
-                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.08] text-[var(--muted)]">
-                        {LANG_LABELS[target.lang || target.ig_lang || 'ko']}
-                      </span>
                         </div>
                         <div className="divide-y divide-[var(--border)]">
                           {target.yt_enabled && (
@@ -1568,50 +1371,43 @@ export default function HomePage() {
               </div>
 
               <div className="lg:col-span-5 lg:sticky lg:top-20 rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-6 space-y-4">
-                <div className="text-xs font-semibold text-[var(--muted)]">직접 복붙용 문구</div>
-                <div className="space-y-3">
-                  {(['ko', 'zh', 'en'] as LangKey[]).map((k) => (
-                    <div key={k} className="rounded-2xl bg-[var(--bg)] p-4 space-y-2.5 text-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-sm">
-                          {k === 'ko' ? '국문' : k === 'zh' ? '중문' : '영문'}
-                        </span>
-                        <div className="flex gap-3">
-                          <button
-                            type="button"
-                            onClick={() => copyText(latestJob.captions[k].title, '제목을 복사했어요')}
-                            className="text-[#3182F6] font-semibold"
-                          >
-                            제목 복사
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => copyText(latestJob.captions[k].body, '문구를 복사했어요')}
-                            className="text-[#3182F6] font-semibold"
-                          >
-                            문구 복사
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              copyText(
-                                `${latestJob.captions[k].title}\n\n${latestJob.captions[k].body}`.trim(),
-                                '제목과 문구를 복사했어요'
-                              )
-                            }
-                            className="font-semibold"
-                          >
-                            전체 복사
-                          </button>
+                {(() => {
+                  const savedTitle =
+                    latestJob.captions?.ko?.title ||
+                    latestJob.captions?.en?.title ||
+                    latestJob.captions?.zh?.title ||
+                    '';
+                  const savedBody =
+                    latestJob.captions?.ko?.body ||
+                    latestJob.captions?.en?.body ||
+                    latestJob.captions?.zh?.body ||
+                    '';
+                  return (
+                    <>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-bold">저장된 제목 및 본문</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyText(
+                              `${savedTitle}\n\n${savedBody}`.trim(),
+                              '제목과 본문을 복사했어요'
+                            )
+                          }
+                          className="px-3 py-1.5 rounded-full bg-[var(--secondary)] text-xs font-semibold hover:opacity-80 transition"
+                        >
+                          전체 복사
+                        </button>
+                      </div>
+                      <div className="rounded-2xl bg-[var(--bg)] p-4 space-y-2.5 text-xs">
+                        <div className="font-semibold text-sm">{savedTitle || '(제목 없음)'}</div>
+                        <div className="text-[var(--muted)] whitespace-pre-line leading-relaxed">
+                          {savedBody || '(본문 없음)'}
                         </div>
                       </div>
-                      <div className="font-semibold">{latestJob.captions[k].title || '(제목 없음)'}</div>
-                      <div className="text-[var(--muted)] whitespace-pre-line leading-relaxed">
-                        {latestJob.captions[k].body || '(문구 없음)'}
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                    </>
+                  );
+                })()}
               </div>
             </div>
           </section>
@@ -1721,7 +1517,7 @@ export default function HomePage() {
                         {/* Middle Body */}
                         <div>
                           <div className="text-[16px] font-bold leading-snug line-clamp-2">
-                            {job.project_name || job.captions.ko.title || job.video_filename}
+                            {job.project_name || job.captions?.ko?.title || job.captions?.en?.title || job.captions?.zh?.title || job.video_filename}
                           </div>
                           <div className="text-[13px] text-[var(--muted)] truncate mt-1">
                             {job.video_filename}
@@ -1743,9 +1539,6 @@ export default function HomePage() {
                                     style={{ backgroundColor: ch?.color || '#3182F6' }}
                                   />
                                   <span className="font-semibold text-[var(--fg)]">{ch?.name || '채널'}</span>
-                                  <span className="text-[10px] font-medium text-[var(--muted)]">
-                                    {LANG_LABELS[t.lang || t.ig_lang || 'ko']}
-                                  </span>
                                   {t.yt_enabled && (
                                     <span className="text-[var(--muted)]">
                                       YT <StatusText status={t.yt_status} />
@@ -1861,25 +1654,6 @@ export default function HomePage() {
                   />
                 ))}
               </div>
-            <div className="flex items-center justify-between gap-2 pt-1">
-                <span className="text-[11px] text-[var(--muted)]">기본 발행 언어</span>
-                <div className="inline-flex rounded-lg bg-black/[0.05] dark:bg-white/[0.08] p-0.5">
-                  {(['ko', 'zh', 'en'] as LangKey[]).map((l) => (
-                    <button
-                      key={l}
-                      type="button"
-                      onClick={() => setNewChannelDefaultLang(l)}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
-                        newChannelDefaultLang === l
-                          ? 'bg-[var(--surface)] text-[var(--fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
-                          : 'text-[var(--muted)] hover:text-[var(--fg)]'
-                      }`}
-                    >
-                      {LANG_LABELS[l]}
-                    </button>
-                  ))}
-                </div>
-              </div>
             </form>
 
             {/* Channel List with Per-Platform Connections */}
@@ -1913,28 +1687,7 @@ export default function HomePage() {
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-[var(--muted)]">기본 언어</span>
-                    <div className="inline-flex rounded-lg bg-black/[0.05] dark:bg-white/[0.08] p-0.5">
-                      {(['ko', 'zh', 'en'] as LangKey[]).map((l) => {
-                        const currentDefault = ch.default_lang || 'ko';
-                        return (
-                          <button
-                            key={l}
-                            type="button"
-                            onClick={() => handleUpdateChannelDefaultLang(ch.id, l)}
-                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
-                              currentDefault === l
-                                ? 'bg-[var(--surface)] text-[var(--fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
-                                : 'text-[var(--muted)] hover:text-[var(--fg)]'
-                            }`}
-                          >
-                            {LANG_LABELS[l]}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                  
 
                   <div className="divide-y divide-[var(--border)] text-xs">
                     {([
@@ -1983,35 +1736,7 @@ export default function HomePage() {
         </div>
       )}
 
-      {/* Translate Overwrite Confirm Modal */}
-      {showTranslateModal && (
-        <div className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center p-4">
-          <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] max-w-sm w-full p-6 space-y-4 shadow-2xl">
-            <div className="space-y-1.5">
-              <h3 className="text-lg font-bold">중문과 영문을 덮어쓸까요</h3>
-              <p className="text-sm text-[var(--muted)] leading-relaxed">
-                이미 입력된 중문·영문 내용이 있어요. 국문 기준으로 새로 번역해 채울까요?
-              </p>
-            </div>
-            <div className="flex gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => setShowTranslateModal(false)}
-                className="flex-1 h-12 rounded-[16px] bg-[var(--secondary)] font-semibold text-sm"
-              >
-                취소
-              </button>
-              <button
-                type="button"
-                onClick={runAutoTranslate}
-                className="flex-1 h-12 rounded-[16px] bg-[#3182F6] text-white font-semibold text-sm"
-              >
-                새로 채우기
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      
 
       {/* Toast */}
       {toast && (
