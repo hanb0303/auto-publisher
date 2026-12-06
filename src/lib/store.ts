@@ -4,6 +4,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import {
   Channel,
+  LangKey,
   Platform,
   ProjectOverallStatus,
   PublishJob,
@@ -48,12 +49,26 @@ interface LocalStore {
 const LOCAL_STORE_PATH = path.join(process.cwd(), '.data', 'store.json');
 const DEFAULT_LOCAL_CHANNEL_ID = '00000000-0000-0000-0000-000000000001';
 
+function mapChannel(row: Channel): Channel {
+  return {
+    ...row,
+    default_lang: row.default_lang || 'ko',
+  };
+}
+
+function mapTarget(row: PublishTarget): PublishTarget {
+  return {
+    ...row,
+    lang: row.lang || 'ko',
+  };
+}
+
 async function readLocalStore(): Promise<LocalStore> {
   try {
     const raw = await fs.readFile(LOCAL_STORE_PATH, 'utf8');
     const parsed = JSON.parse(raw) as Partial<LocalStore>;
     const now = new Date().toISOString();
-    const channels =
+    const channels = (
       Array.isArray(parsed.channels) && parsed.channels.length > 0
         ? parsed.channels
         : [
@@ -61,11 +76,13 @@ async function readLocalStore(): Promise<LocalStore> {
               id: DEFAULT_LOCAL_CHANNEL_ID,
               name: '기본 채널',
               color: '#3182F6',
+              default_lang: 'ko' as LangKey,
               is_default: true,
               created_at: now,
               updated_at: now,
             },
-          ];
+          ]
+    ).map(mapChannel);
     const defaultId = (channels.find((c) => c.is_default) || channels[0]).id;
     const rawAccounts = parsed.accounts || {};
     const accounts: Record<string, LocalAccountRecord> = {};
@@ -83,7 +100,7 @@ async function readLocalStore(): Promise<LocalStore> {
       channels,
       accounts,
       jobs: Array.isArray(parsed.jobs) ? parsed.jobs : [],
-      targets: Array.isArray(parsed.targets) ? parsed.targets : [],
+      targets: Array.isArray(parsed.targets) ? parsed.targets.map(mapTarget) : [],
     };
   } catch {
     const now = new Date().toISOString();
@@ -93,6 +110,7 @@ async function readLocalStore(): Promise<LocalStore> {
           id: DEFAULT_LOCAL_CHANNEL_ID,
           name: '기본 채널',
           color: '#3182F6',
+          default_lang: 'ko',
           is_default: true,
           created_at: now,
           updated_at: now,
@@ -141,12 +159,12 @@ export async function listChannels(): Promise<Channel[]> {
       .order('is_default', { ascending: false })
       .order('created_at', { ascending: true });
     if (error) throw error;
-    if (data && data.length > 0) return data as Channel[];
+    if (data && data.length > 0) return (data as Channel[]).map(mapChannel);
     const created = await getDefaultChannel();
     return [created];
   }
   const store = await readLocalStore();
-  return [...store.channels].sort((a, b) => {
+  return [...store.channels].map(mapChannel).sort((a, b) => {
     if (a.is_default !== b.is_default) return a.is_default ? -1 : 1;
     return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
   });
@@ -161,10 +179,11 @@ export async function getChannel(id: string): Promise<Channel | null> {
       .eq('id', id)
       .maybeSingle();
     if (error) throw error;
-    return (data as Channel) || null;
+    return data ? mapChannel(data as Channel) : null;
   }
   const store = await readLocalStore();
-  return store.channels.find((c) => c.id === id) || null;
+  const ch = store.channels.find((c) => c.id === id);
+  return ch ? mapChannel(ch) : null;
 }
 
 export async function getDefaultChannel(): Promise<Channel> {
@@ -178,12 +197,13 @@ export async function getDefaultChannel(): Promise<Channel> {
       .limit(1)
       .maybeSingle();
     if (error) throw error;
-    if (data) return data as Channel;
+    if (data) return mapChannel(data as Channel);
     const now = new Date().toISOString();
     const fallback: Channel = {
       id: crypto.randomUUID(),
       name: '기본 채널',
       color: '#3182F6',
+      default_lang: 'ko',
       is_default: true,
       created_at: now,
       updated_at: now,
@@ -194,18 +214,28 @@ export async function getDefaultChannel(): Promise<Channel> {
       .select()
       .single();
     if (insertErr) throw insertErr;
-    return inserted as Channel;
+    return mapChannel(inserted as Channel);
   }
   const store = await readLocalStore();
-  return store.channels.find((c) => c.is_default) || store.channels[0];
+  const ch = store.channels.find((c) => c.is_default) || store.channels[0];
+  return mapChannel(ch);
 }
 
-export async function createChannel(params: { name: string; color?: string }): Promise<Channel> {
+export async function createChannel(params: {
+  name: string;
+  color?: string;
+  default_lang?: LangKey;
+}): Promise<Channel> {
   const now = new Date().toISOString();
+  const defaultLang: LangKey =
+    params.default_lang && ['ko', 'zh', 'en'].includes(params.default_lang)
+      ? params.default_lang
+      : 'ko';
   const channel: Channel = {
     id: crypto.randomUUID(),
     name: params.name.trim() || '새 채널',
     color: params.color || '#3182F6',
+    default_lang: defaultLang,
     is_default: false,
     created_at: now,
     updated_at: now,
@@ -218,22 +248,25 @@ export async function createChannel(params: { name: string; color?: string }): P
       .select()
       .single();
     if (error) throw error;
-    return data as Channel;
+    return mapChannel(data as Channel);
   }
   const store = await readLocalStore();
   store.channels.push(channel);
   await writeLocalStore(store);
-  return channel;
+  return mapChannel(channel);
 }
 
 export async function updateChannel(
   id: string,
-  patch: { name?: string; color?: string }
+  patch: { name?: string; color?: string; default_lang?: LangKey }
 ): Promise<Channel | null> {
   const updatedAt = new Date().toISOString();
   const updates: Record<string, unknown> = { updated_at: updatedAt };
   if (typeof patch.name === 'string') updates.name = patch.name.trim() || '채널';
   if (typeof patch.color === 'string') updates.color = patch.color;
+  if (patch.default_lang && ['ko', 'zh', 'en'].includes(patch.default_lang)) {
+    updates.default_lang = patch.default_lang;
+  }
 
   if (isSupabaseConfigured()) {
     const supabase = getSupabaseAdmin();
@@ -244,7 +277,7 @@ export async function updateChannel(
       .select()
       .maybeSingle();
     if (error) throw error;
-    return (data as Channel) || null;
+    return data ? mapChannel(data as Channel) : null;
   }
   const store = await readLocalStore();
   const idx = store.channels.findIndex((c) => c.id === id);
@@ -253,10 +286,13 @@ export async function updateChannel(
     ...store.channels[idx],
     ...(typeof patch.name === 'string' ? { name: patch.name.trim() || '채널' } : {}),
     ...(typeof patch.color === 'string' ? { color: patch.color } : {}),
+    ...(patch.default_lang && ['ko', 'zh', 'en'].includes(patch.default_lang)
+      ? { default_lang: patch.default_lang }
+      : {}),
     updated_at: updatedAt,
   };
   await writeLocalStore(store);
-  return store.channels[idx];
+  return mapChannel(store.channels[idx]);
 }
 
 export async function deleteChannel(id: string): Promise<void> {
@@ -312,8 +348,8 @@ export async function saveSocialAccount(params: {
     const refreshTokenEnc = params.refreshToken
       ? encryptToken(params.refreshToken)
       : sameUser && existing?.refresh_token_enc
-        ? existing.refresh_token_enc
-        : null;
+      ? existing.refresh_token_enc
+      : null;
 
     const record = {
       channel_id: resolvedChannelId,
@@ -350,8 +386,8 @@ export async function saveSocialAccount(params: {
   const refreshTokenEnc = params.refreshToken
     ? encryptToken(params.refreshToken)
     : sameUser && existing?.refresh_token_enc
-      ? existing.refresh_token_enc
-      : null;
+    ? existing.refresh_token_enc
+    : null;
 
   store.accounts[key] = {
     channel_id: resolvedChannelId,
@@ -474,7 +510,7 @@ export async function listChannelsWithAccounts(): Promise<Channel[]> {
         }
         account_names[r.platform] = r.account_name ?? null;
       }
-      return { ...ch, accounts, account_names };
+      return { ...ch, default_lang: ch.default_lang || 'ko', accounts, account_names };
     });
   }
   const store = await readLocalStore();
@@ -489,7 +525,7 @@ export async function listChannelsWithAccounts(): Promise<Channel[]> {
       }
       account_names[r.platform] = r.account_name ?? null;
     }
-    return { ...ch, accounts, account_names };
+    return { ...ch, default_lang: ch.default_lang || 'ko', accounts, account_names };
   });
 }
 
@@ -516,7 +552,7 @@ export async function listJobs(limit = 50): Promise<PublishJob[]> {
     const byJob = new Map<string, PublishTarget[]>();
     for (const t of (targetRows || []) as PublishTarget[]) {
       const arr = byJob.get(t.job_id) || [];
-      arr.push(t);
+      arr.push(mapTarget(t));
       byJob.set(t.job_id, arr);
     }
     return jobs.map((j) => {
@@ -533,7 +569,7 @@ export async function listJobs(limit = 50): Promise<PublishJob[]> {
     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
     .slice(0, limit)
     .map((j) => {
-      const targets = store.targets.filter((t) => t.job_id === j.id);
+      const targets = store.targets.filter((t) => t.job_id === j.id).map(mapTarget);
       return {
         ...j,
         targets,
@@ -559,7 +595,7 @@ export async function getJob(id: string): Promise<PublishJob | null> {
       .order('created_at', { ascending: true });
     if (targetErr) throw targetErr;
     const job = data as PublishJob;
-    const targets = (targetRows || []) as PublishTarget[];
+    const targets = ((targetRows || []) as PublishTarget[]).map(mapTarget);
     return {
       ...job,
       targets,
@@ -569,7 +605,7 @@ export async function getJob(id: string): Promise<PublishJob | null> {
   const store = await readLocalStore();
   const job = store.jobs.find((j) => j.id === id);
   if (!job) return null;
-  const targets = store.targets.filter((t) => t.job_id === id);
+  const targets = store.targets.filter((t) => t.job_id === id).map(mapTarget);
   return {
     ...job,
     targets,
@@ -635,27 +671,28 @@ export async function deleteJob(id: string): Promise<void> {
 }
 
 export async function upsertPublishTarget(target: PublishTarget): Promise<PublishTarget> {
+  const row = mapTarget(target);
   if (isSupabaseConfigured()) {
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase
       .from('publish_targets')
-      .upsert(target, { onConflict: 'job_id,channel_id' })
+      .upsert(row, { onConflict: 'job_id,channel_id' })
       .select()
       .single();
     if (error) throw error;
-    return data as PublishTarget;
+    return mapTarget(data as PublishTarget);
   }
   const store = await readLocalStore();
   const idx = store.targets.findIndex(
-    (t) => t.id === target.id || (t.job_id === target.job_id && t.channel_id === target.channel_id)
+    (t) => t.id === row.id || (t.job_id === row.job_id && t.channel_id === row.channel_id)
   );
   if (idx === -1) {
-    store.targets.push(target);
+    store.targets.push(row);
   } else {
-    store.targets[idx] = target;
+    store.targets[idx] = row;
   }
   await writeLocalStore(store);
-  return target;
+  return row;
 }
 
 export async function updatePublishTarget(
@@ -672,12 +709,12 @@ export async function updatePublishTarget(
       .select()
       .maybeSingle();
     if (error) throw error;
-    return (data as PublishTarget) || null;
+    return data ? mapTarget(data as PublishTarget) : null;
   }
   const store = await readLocalStore();
   const idx = store.targets.findIndex((t) => t.id === targetId);
   if (idx === -1) return null;
-  store.targets[idx] = { ...store.targets[idx], ...patch, updated_at: updatedAt };
+  store.targets[idx] = mapTarget({ ...store.targets[idx], ...patch, updated_at: updatedAt });
   await writeLocalStore(store);
   return store.targets[idx];
 }
@@ -699,7 +736,7 @@ export async function cancelScheduledInstagramTarget(
     if (!data) {
       return { ok: false, reason: '이미 발행이 시작되었거나 취소할 수 없는 상태예요.' };
     }
-    const target = data as PublishTarget;
+    const target = mapTarget(data as PublishTarget);
     const { data: remaining } = await supabase
       .from('publish_targets')
       .select('id')
@@ -722,11 +759,11 @@ export async function cancelScheduledInstagramTarget(
   if (store.targets[idx].ig_status !== 'scheduled') {
     return { ok: false, reason: '이미 발행이 시작되었거나 취소할 수 없는 상태예요.' };
   }
-  store.targets[idx] = {
+  store.targets[idx] = mapTarget({
     ...store.targets[idx],
     ig_status: 'cancelled',
     updated_at: now,
-  };
+  });
   const target = store.targets[idx];
   const hasOtherScheduled = store.targets.some(
     (t) => t.job_id === target.job_id && t.ig_status === 'scheduled'
@@ -797,7 +834,7 @@ export async function listDueInstagramTargets(): Promise<Array<{ target: Publish
       .lte('ig_schedule_at', nowIso)
       .limit(10);
     if (error) throw error;
-    const targets = (targetRows || []) as PublishTarget[];
+    const targets = ((targetRows || []) as PublishTarget[]).map(mapTarget);
     if (targets.length === 0) return [];
     const jobIds = Array.from(new Set(targets.map((t) => t.job_id)));
     const { data: jobRows, error: jobErr } = await supabase
@@ -824,7 +861,8 @@ export async function listDueInstagramTargets(): Promise<Array<{ target: Publish
         t.ig_schedule_at &&
         new Date(t.ig_schedule_at).getTime() <= Date.now()
     )
-    .slice(0, 10);
+    .slice(0, 10)
+    .map(mapTarget);
   const pairs: Array<{ target: PublishTarget; job: PublishJob }> = [];
   for (const target of dueTargets) {
     const job = store.jobs.find((j) => j.id === target.job_id);
