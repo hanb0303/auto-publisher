@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { deleteChannel, updateChannel } from '@/lib/store';
+import { LangKey } from '@/lib/types';
 
 export async function PATCH(
   req: NextRequest,
@@ -8,9 +9,13 @@ export async function PATCH(
   try {
     const { id } = await context.params;
     const body = await req.json();
+    const rawLang = body.default_lang;
+    const default_lang: LangKey | undefined =
+      rawLang === 'ko' || rawLang === 'zh' || rawLang === 'en' ? rawLang : undefined;
     const channel = await updateChannel(id, {
       name: typeof body.name === 'string' ? body.name : undefined,
       color: typeof body.color === 'string' ? body.color : undefined,
+      default_lang,
     });
     if (!channel) {
       return NextResponse.json({ error: '채널을 찾을 수 없어요.' }, { status: 404 });
