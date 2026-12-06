@@ -13,6 +13,7 @@ import type {
 
 interface ChannelConfig {
   enabled: boolean;
+  lang: LangKey;
   ytEnabled: boolean;
   ttEnabled: boolean;
   igEnabled: boolean;
@@ -35,14 +36,22 @@ const INITIAL_CAPTIONS: CaptionsMap = {
 const DRAFT_STORAGE_KEY = 'auto_publisher_draft_v2';
 const CHANNEL_COLORS = ['#3182F6', '#00B493', '#FF6B00', '#8B5CF6', '#EC4899', '#EF4444'];
 
+const LANG_LABELS: Record<LangKey, string> = {
+  ko: '한국어',
+  zh: '中文',
+  en: 'EN',
+};
+
 function defaultConfigForChannel(ch: Channel, index: number): ChannelConfig {
   const isPrimary = ch.is_default || index === 0;
+  const defaultLang: LangKey = ch.default_lang || 'ko';
   return {
     enabled: isPrimary,
+    lang: defaultLang,
     ytEnabled: true,
     ttEnabled: true,
     igEnabled: false,
-    igLang: 'ko',
+    igLang: defaultLang,
     igScheduleAt: '',
   };
 }
@@ -97,6 +106,7 @@ export default function HomePage() {
   const [showChannelsModal, setShowChannelsModal] = useState(false);
   const [newChannelName, setNewChannelName] = useState('');
   const [newChannelColor, setNewChannelColor] = useState(CHANNEL_COLORS[0]);
+  const [newChannelDefaultLang, setNewChannelDefaultLang] = useState<LangKey>('ko');
   const [isCreatingChannel, setIsCreatingChannel] = useState(false);
 
   const [showTranslateModal, setShowTranslateModal] = useState(false);
@@ -131,7 +141,17 @@ export default function HomePage() {
           setCaptions(parsed.captions);
         }
         if (parsed.channelConfigs && typeof parsed.channelConfigs === 'object') {
-          setChannelConfigs(parsed.channelConfigs);
+          const normalized: Record<string, ChannelConfig> = {};
+          for (const [cid, cfg] of Object.entries(parsed.channelConfigs)) {
+            if (cfg && typeof cfg === 'object') {
+              normalized[cid] = {
+                ...cfg,
+                lang: cfg.lang || cfg.igLang || 'ko',
+                igLang: cfg.igLang || cfg.lang || 'ko',
+              };
+            }
+          }
+          setChannelConfigs(normalized);
         }
       }
     } catch {
@@ -216,6 +236,11 @@ export default function HomePage() {
         fetchedChannels.forEach((ch, idx) => {
           if (!next[ch.id]) {
             next[ch.id] = defaultConfigForChannel(ch, idx);
+          } else if (!next[ch.id].lang) {
+            next[ch.id] = {
+              ...next[ch.id],
+              lang: ch.default_lang || next[ch.id].igLang || 'ko',
+            };
           }
         });
         return next;
@@ -248,7 +273,7 @@ export default function HomePage() {
         prev[channelId] ||
         (ch
           ? defaultConfigForChannel(ch, idx)
-          : { enabled: false, ytEnabled: true, ttEnabled: true, igEnabled: false, igLang: 'ko' as LangKey, igScheduleAt: '' });
+          : { enabled: false, lang: 'ko' as LangKey, ytEnabled: true, ttEnabled: true, igEnabled: false, igLang: 'ko' as LangKey, igScheduleAt: '' });
       const updated = { ...base, ...patch };
       if (patch.igEnabled && !updated.igScheduleAt) {
         updated.igScheduleAt = computeQuickSchedule(0, 19);
@@ -422,7 +447,8 @@ export default function HomePage() {
           ytEnabled: target.yt_enabled,
           ttEnabled: target.tt_enabled,
           igEnabled: target.ig_enabled,
-          igLang: target.ig_lang || 'ko',
+          lang: target.lang || target.ig_lang || ch.default_lang || 'ko',
+          igLang: target.ig_lang || target.lang || ch.default_lang || 'ko',
           igScheduleAt: target.ig_schedule_at ? toDatetimeLocal(target.ig_schedule_at) : '',
         };
       } else if (
@@ -435,7 +461,8 @@ export default function HomePage() {
           ytEnabled: job.yt_enabled,
           ttEnabled: job.tt_enabled,
           igEnabled: job.ig_enabled,
-          igLang: job.ig_lang || 'ko',
+          lang: job.ig_lang || ch.default_lang || 'ko',
+          igLang: job.ig_lang || ch.default_lang || 'ko',
           igScheduleAt: job.ig_schedule_at ? toDatetimeLocal(job.ig_schedule_at) : '',
         };
       } else {
@@ -444,7 +471,8 @@ export default function HomePage() {
           ytEnabled: true,
           ttEnabled: true,
           igEnabled: false,
-          igLang: 'ko',
+          lang: ch.default_lang || 'ko',
+          igLang: ch.default_lang || 'ko',
           igScheduleAt: '',
         };
       }
@@ -553,7 +581,8 @@ export default function HomePage() {
         ytEnabled: config.ytEnabled,
         ttEnabled: config.ttEnabled,
         igEnabled: config.igEnabled,
-        igLang: config.igLang,
+        lang: config.lang,
+        igLang: config.lang,
         igScheduleAt:
           config.igEnabled && config.igScheduleAt
             ? new Date(config.igScheduleAt).toISOString()
@@ -641,17 +670,46 @@ export default function HomePage() {
       const res = await fetch('/api/channels', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: newChannelName.trim(), color: newChannelColor }),
+        body: JSON.stringify({ name: newChannelName.trim(), color: newChannelColor, default_lang: newChannelDefaultLang }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || '채널 추가에 실패했어요');
       setNewChannelName('');
+      setNewChannelDefaultLang('ko');
       await refreshStatus();
       showToast('새 채널을 추가했어요');
     } catch (err) {
       showToast(err instanceof Error ? err.message : '채널 추가에 실패했어요');
     } finally {
       setIsCreatingChannel(false);
+    }
+  }
+
+  async function handleUpdateChannelDefaultLang(channelId: string, default_lang: LangKey) {
+    try {
+      const res = await fetch(`/api/channels/${channelId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ default_lang }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || '기본 언어 변경에 실패했어요');
+      setChannelConfigs((prev) => {
+        const existing = prev[channelId];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [channelId]: {
+            ...existing,
+            lang: default_lang,
+            igLang: default_lang,
+          },
+        };
+      });
+      await refreshStatus();
+      showToast(`기본 언어를 ${LANG_LABELS[default_lang]}(으)로 변경했어요`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '기본 언어 변경에 실패했어요');
     }
   }
 
@@ -1203,7 +1261,28 @@ export default function HomePage() {
                             {/* Per-channel platform rows when enabled */}
                             {cfg.enabled && (
                               <div className="space-y-1 pt-2 border-t border-black/[0.06] dark:border-white/[0.08]">
-                                {platformRows.map((row) => (
+                                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+                        <span className="text-[13px] font-medium text-[var(--muted)]">
+                          발행 언어
+                        </span>
+                        <div className="inline-flex rounded-lg bg-black/[0.05] dark:bg-white/[0.08] p-0.5">
+                          {(['ko', 'zh', 'en'] as LangKey[]).map((l) => (
+                            <button
+                              key={l}
+                              type="button"
+                              onClick={() => updateChannelConfig(ch.id, { lang: l, igLang: l })}
+                              className={`px-2.5 py-1 rounded-md text-[12px] font-semibold transition-all ${
+                                cfg.lang === l
+                                  ? 'bg-[var(--surface)] text-[var(--fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
+                                  : 'text-[var(--muted)] hover:text-[var(--fg)]'
+                              }`}
+                            >
+                              {LANG_LABELS[l]}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      {platformRows.map((row) => (
                                   <div key={row.key}>
                                     <div
                                       onClick={row.onToggle}
@@ -1266,28 +1345,9 @@ export default function HomePage() {
 
                                     {row.key === 'instagram' && cfg.igEnabled && (
                                       <div className="rounded-xl bg-[var(--surface)] border border-black/[0.06] dark:border-white/[0.08] p-3 mt-1 space-y-2.5">
-                                        <div className="flex items-center justify-between gap-2">
-                                          <span className="text-[12px] font-medium text-[var(--muted)]">
-                                            업로드 언어
-                                          </span>
-                                          <div className="inline-flex bg-[#F2F4F6] dark:bg-white/[0.06] p-0.5 rounded-lg">
-                                            {(['ko', 'en', 'zh'] as LangKey[]).map((l) => (
-                                              <button
-                                                key={l}
-                                                type="button"
-                                                onClick={() => updateChannelConfig(ch.id, { igLang: l })}
-                                                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
-                                                  cfg.igLang === l
-                                                    ? 'bg-[var(--surface)] text-[var(--fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
-                                                    : 'text-[var(--muted)] hover:text-[var(--fg)]'
-                                                }`}
-                                              >
-                                                {l === 'ko' ? '국문' : l === 'en' ? '영문' : '중문'}
-                                              </button>
-                                            ))}
-                                          </div>
+                                        <div className="text-[11px] font-medium text-[var(--muted)]">
+                                          예약 시간 ({LANG_LABELS[cfg.lang]} 캡션)
                                         </div>
-
                                         <div className="flex flex-wrap gap-1.5">
                                           <button
                                             type="button"
@@ -1425,6 +1485,9 @@ export default function HomePage() {
                             style={{ backgroundColor: ch?.color || '#3182F6' }}
                           />
                           <span className="text-sm font-bold">{ch?.name || '채널'}</span>
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.08] text-[var(--muted)]">
+                        {LANG_LABELS[target.lang || target.ig_lang || 'ko']}
+                      </span>
                         </div>
                         <div className="divide-y divide-[var(--border)]">
                           {target.yt_enabled && (
@@ -1630,6 +1693,9 @@ export default function HomePage() {
                                   style={{ backgroundColor: ch?.color || '#3182F6' }}
                                 />
                                 <span className="font-semibold">{ch?.name || '채널'}</span>
+                              <span className="text-[10px] font-semibold text-[var(--muted)]">
+                                {LANG_LABELS[t.lang || t.ig_lang || 'ko']}
+                              </span>
                                 {t.yt_enabled && (
                                   <span>
                                     YT(<StatusText status={t.yt_status} />)
@@ -1769,6 +1835,25 @@ export default function HomePage() {
                   />
                 ))}
               </div>
+            <div className="flex items-center justify-between gap-2 pt-1">
+                <span className="text-[11px] text-[var(--muted)]">기본 발행 언어</span>
+                <div className="inline-flex rounded-lg bg-black/[0.05] dark:bg-white/[0.08] p-0.5">
+                  {(['ko', 'zh', 'en'] as LangKey[]).map((l) => (
+                    <button
+                      key={l}
+                      type="button"
+                      onClick={() => setNewChannelDefaultLang(l)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
+                        newChannelDefaultLang === l
+                          ? 'bg-[var(--surface)] text-[var(--fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
+                          : 'text-[var(--muted)] hover:text-[var(--fg)]'
+                      }`}
+                    >
+                      {LANG_LABELS[l]}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </form>
 
             {/* Channel List with Per-Platform Connections */}
@@ -1800,6 +1885,29 @@ export default function HomePage() {
                         채널 삭제
                       </button>
                     )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[var(--muted)]">기본 언어</span>
+                    <div className="inline-flex rounded-lg bg-black/[0.05] dark:bg-white/[0.08] p-0.5">
+                      {(['ko', 'zh', 'en'] as LangKey[]).map((l) => {
+                        const currentDefault = ch.default_lang || 'ko';
+                        return (
+                          <button
+                            key={l}
+                            type="button"
+                            onClick={() => handleUpdateChannelDefaultLang(ch.id, l)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
+                              currentDefault === l
+                                ? 'bg-[var(--surface)] text-[var(--fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
+                                : 'text-[var(--muted)] hover:text-[var(--fg)]'
+                            }`}
+                          >
+                            {LANG_LABELS[l]}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
                   <div className="divide-y divide-[var(--border)] text-xs">
