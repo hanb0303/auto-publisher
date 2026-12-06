@@ -1661,54 +1661,87 @@ export default function HomePage() {
                 {filteredJobs.map((job) => (
                   <div
                     key={job.id}
-                    className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-5 flex flex-col justify-between h-full gap-4"
-                  >
-                    <div className="space-y-3">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-sm font-bold truncate">
-                              {job.project_name || job.captions.ko.title || job.video_filename}
+                    className="rounded-[22px] bg-[var(--surface)] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_2px_12px_rgba(0,0,0,0.03)] p-5 flex flex-col justify-between h-full gap-4">
+                      <div className="space-y-3">
+                        {/* Top Row */}
+                        <div className="flex items-center justify-between gap-2">
+                          <OverallStatusBadge status={job.overall_status} />
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[12px] text-[var(--muted)] tabular-nums">
+                              {new Date(job.created_at).toLocaleString('ko-KR', {
+                                month: 'numeric',
+                                day: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
                             </span>
-                            <OverallStatusBadge status={job.overall_status} />
-                          </div>
-                          <div className="text-xs text-[var(--muted)] mt-1">
-                            {job.video_filename} · {new Date(job.created_at).toLocaleString('ko-KR')}
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteJob(job.id)}
+                              title="삭제"
+                              aria-label="삭제"
+                              className="p-1.5 -mr-1.5 rounded-lg text-[var(--muted)] hover:text-[#F04452] hover:bg-[#F04452]/10 transition"
+                            >
+                              <svg
+                                className="w-4 h-4"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.8"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              >
+                                <path d="M3 6h18" />
+                                <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+                                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                                <path d="M10 11v6" />
+                                <path d="M14 11v6" />
+                              </svg>
+                            </button>
                           </div>
                         </div>
-                      </div>
 
-                      {/* Per-channel target summary badges */}
+                        {/* Middle Body */}
+                        <div>
+                          <div className="text-[16px] font-bold leading-snug line-clamp-2">
+                            {job.project_name || job.captions.ko.title || job.video_filename}
+                          </div>
+                          <div className="text-[13px] text-[var(--muted)] truncate mt-1">
+                            {job.video_filename}
+                          </div>
+                        </div>
+
+                        {/* Per-channel target summary badges */}
                       {(job.targets || []).length > 0 && (
-                        <div className="flex flex-wrap gap-2">
-                          {(job.targets || []).map((t) => {
-                            const ch = channelMap.get(t.channel_id);
-                            return (
-                              <div
-                                key={t.id}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-[11px]"
-                              >
-                                <span
-                                  className="w-2 h-2 rounded-full"
-                                  style={{ backgroundColor: ch?.color || '#3182F6' }}
-                                />
-                                <span className="font-semibold">{ch?.name || '채널'}</span>
-                              <span className="text-[10px] font-semibold text-[var(--muted)]">
-                                {LANG_LABELS[t.lang || t.ig_lang || 'ko']}
-                              </span>
-                                {t.yt_enabled && (
-                                  <span>
-                                    YT(<StatusText status={t.yt_status} />)
+                        <div className="flex flex-wrap gap-1.5 mt-3">
+                            {(job.targets || []).map((t) => {
+                              const ch = channelMap.get(t.channel_id);
+                              return (
+                                <div
+                                  key={t.id}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/[0.03] dark:bg-white/[0.05] text-[11px]"
+                                >
+                                  <span
+                                    className="w-2 h-2 rounded-full shrink-0"
+                                    style={{ backgroundColor: ch?.color || '#3182F6' }}
+                                  />
+                                  <span className="font-semibold text-[var(--fg)]">{ch?.name || '채널'}</span>
+                                  <span className="text-[10px] font-medium text-[var(--muted)]">
+                                    {LANG_LABELS[t.lang || t.ig_lang || 'ko']}
                                   </span>
-                                )}
-                                {t.tt_enabled && (
-                                  <span>
-                                    TT(<StatusText status={t.tt_status} />)
-                                  </span>
-                                )}
-                                {t.ig_enabled && (
-                                  <span>
-                                    IG(<StatusText status={t.ig_status} />)
+                                  {t.yt_enabled && (
+                                    <span className="text-[var(--muted)]">
+                                      YT <StatusText status={t.yt_status} />
+                                    </span>
+                                  )}
+                                  {t.tt_enabled && (
+                                    <span className="text-[var(--muted)]">
+                                      TT <StatusText status={t.tt_status} />
+                                    </span>
+                                  )}
+                                  {t.ig_enabled && (
+                                    <span className="text-[var(--muted)]">
+                                      IG <StatusText status={t.ig_status} />
                                   </span>
                                 )}
                               </div>
@@ -1718,47 +1751,23 @@ export default function HomePage() {
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[var(--border)]">
-                      <button
-                        type="button"
-                        onClick={() => openProject(job)}
-                        className="px-3 py-1.5 rounded-xl bg-[#3182F6]/10 text-[#3182F6] text-xs font-semibold"
-                      >
-                        열기 / 이어서 발행
-                      </button>
-                      {(['ko', 'zh', 'en'] as LangKey[]).map((k) => (
+                    <div className="pt-3.5 border-t border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between gap-2">
                         <button
-                          key={k}
                           type="button"
-                          onClick={() =>
-                            copyText(
-                              `${job.captions[k].title}\n\n${job.captions[k].body}`.trim(),
-                              `${k === 'ko' ? '국문' : k === 'zh' ? '중문' : '영문'}을 복사했어요`
-                            )
-                          }
-                          className="px-2.5 py-1.5 rounded-xl bg-[var(--bg)] text-xs font-semibold text-[var(--muted)] hover:text-[var(--fg)]"
+                          onClick={() => openProject(job)}
+                          className="flex-1 h-9 rounded-xl bg-[#3182F6]/10 text-[#3182F6] text-[13px] font-semibold hover:bg-[#3182F6]/15 transition"
                         >
-                          {k === 'ko' ? '국문' : k === 'zh' ? '중문' : '영문'} 복사
+                          열기 / 이어서 발행
                         </button>
-                      ))}
-                      <div className="ml-auto flex items-center gap-2">
-                        {job.r2_object_key && (
+                      {job.r2_object_key && (
                           <button
                             type="button"
                             onClick={() => handleDownloadVideo(job.id)}
-                            className="px-3 py-1.5 rounded-xl bg-[var(--secondary)] text-xs font-semibold"
+                            className="h-9 px-3.5 rounded-xl bg-black/[0.04] dark:bg-white/[0.06] text-[13px] font-medium hover:bg-black/[0.08] transition shrink-0"
                           >
                             영상 저장
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteJob(job.id)}
-                          className="px-3 py-1.5 rounded-xl bg-[#F04452]/10 text-[#F04452] text-xs font-semibold"
-                        >
-                          삭제
-                        </button>
-                      </div>
                     </div>
                   </div>
                 ))}
