@@ -27,7 +27,7 @@ export async function POST(req: NextRequest) {
 
     const ai = new GoogleGenAI({ apiKey });
     const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.5-flash-lite',
       contents: `다음 한국어 숏폼 영상 제목과 본문(해시태그 포함)을 중국어(간체, 샤오홍슈 자연스러운 현지 스타일)와 영어로 번역해 주세요.
 규칙:
 1. 중문 제목(zh.title)은 반드시 20자 이내로 작성하세요.
