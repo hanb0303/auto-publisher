@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createChannel, listChannelsWithAccounts } from '@/lib/store';
+import { LangKey } from '@/lib/types';
 
 export async function GET() {
   try {
@@ -18,10 +19,13 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     const color = typeof body.color === 'string' ? body.color : undefined;
+    const rawLang = body.default_lang;
+    const default_lang: LangKey =
+      rawLang === 'ko' || rawLang === 'zh' || rawLang === 'en' ? rawLang : 'ko';
     if (!name) {
       return NextResponse.json({ error: '채널 이름을 입력해 주세요.' }, { status: 400 });
     }
-    const channel = await createChannel({ name, color });
+    const channel = await createChannel({ name, color, default_lang });
     return NextResponse.json({ channel }, { status: 201 });
   } catch (err) {
     return NextResponse.json(
