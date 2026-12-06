@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: '자동 발행 — 국문 · 중문 · 영문',
+  title: '자동 발행',
   description: '유튜브·틱톡 비공개 업로드, 인스타그램 릴스 예약, 국·중·영 복붙 도구',
 };
 
