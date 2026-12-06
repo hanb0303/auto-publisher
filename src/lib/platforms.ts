@@ -1,13 +1,20 @@
 import { google } from 'googleapis';
 import { Readable } from 'stream';
-import { CaptionsMap } from './types';
+import { CaptionsMap, LangKey } from './types';
 import { getSocialAccount, saveSocialAccount } from './store';
 import { createDownloadPresignedUrl, getPublicMediaUrl, isR2Configured } from './r2';
+
+const YT_LANG_MAP: Record<LangKey, string> = {
+  ko: 'ko',
+  zh: 'zh-Hans',
+  en: 'en',
+};
 
 export async function uploadToYouTubePrivate(params: {
   r2ObjectKey: string;
   captions: CaptionsMap;
   channelId?: string;
+  lang?: LangKey;
 }): Promise<{ videoId: string }> {
   const acc = await getSocialAccount('youtube', params.channelId);
   if (!acc) {
@@ -36,30 +43,30 @@ export async function uploadToYouTubePrivate(params: {
   const youtube = google.youtube({ version: 'v3', auth: oauth2Client });
   const nodeStream = Readable.fromWeb(mediaRes.body as unknown as import('stream/web').ReadableStream);
 
-  const koTitle = (params.captions.ko.title || 'Untitled').slice(0, 100);
-  const koDesc = params.captions.ko.body || '';
+  const primaryLang: LangKey = params.lang || 'ko';
+  const primaryCap = params.captions[primaryLang];
+  const primaryTitle = (primaryCap?.title || 'Untitled').slice(0, 100);
+  const primaryDesc = primaryCap?.body || '';
 
   const localizations: Record<string, { title: string; description: string }> = {};
-  if (params.captions.zh.title || params.captions.zh.body) {
-    localizations['zh-Hans'] = {
-      title: (params.captions.zh.title || koTitle).slice(0, 100),
-      description: params.captions.zh.body || '',
-    };
-  }
-  if (params.captions.en.title || params.captions.en.body) {
-    localizations['en'] = {
-      title: (params.captions.en.title || koTitle).slice(0, 100),
-      description: params.captions.en.body || '',
-    };
+  for (const l of ['ko', 'zh', 'en'] as LangKey[]) {
+    if (l === primaryLang) continue;
+    const cap = params.captions[l];
+    if (cap?.title || cap?.body) {
+      localizations[YT_LANG_MAP[l]] = {
+        title: (cap.title || primaryTitle).slice(0, 100),
+        description: cap.body || '',
+      };
+    }
   }
 
   const res = await youtube.videos.insert({
     part: ['snippet', 'status', 'localizations'],
     requestBody: {
       snippet: {
-        title: koTitle.includes('#Shorts') ? koTitle : `${koTitle} #Shorts`.slice(0, 100),
-        description: koDesc,
-        defaultLanguage: 'ko',
+        title: primaryTitle.includes('#Shorts') ? primaryTitle : `${primaryTitle} #Shorts`.slice(0, 100),
+        description: primaryDesc,
+        defaultLanguage: YT_LANG_MAP[primaryLang],
         categoryId: '22',
       },
       status: {
@@ -120,6 +127,7 @@ export async function uploadToTikTokPrivate(params: {
   r2ObjectKey: string;
   captions: CaptionsMap;
   channelId?: string;
+  lang?: LangKey;
 }): Promise<{ publishId: string }> {
   const accessToken = await ensureFreshTikTokToken(params.channelId);
   const publicUrl = getPublicMediaUrl(params.r2ObjectKey);
@@ -127,7 +135,9 @@ export async function uploadToTikTokPrivate(params: {
     throw new Error('틱톡 PULL_FROM_URL을 위해 R2_PUBLIC_BASE_URL 설정이 필요해요.');
   }
 
-  const fullCaption = [params.captions.ko.title, params.captions.ko.body]
+  const lang: LangKey = params.lang || 'ko';
+  const cap = params.captions[lang];
+  const fullCaption = [cap?.title, cap?.body]
     .filter(Boolean)
     .join('\n\n')
     .slice(0, 2200);
