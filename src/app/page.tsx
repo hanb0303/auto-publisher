@@ -69,6 +69,7 @@ export default function HomePage() {
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [projectName, setProjectName] = useState('');
   const [activeLang, setActiveLang] = useState<LangKey>('ko');
+  const [captionLayoutMode, setCaptionLayoutMode] = useState<'tabs' | 'compare'>('tabs');
   const [captions, setCaptions] = useState<CaptionsMap>(INITIAL_CAPTIONS);
 
   const [selectedFile, setSelectedFile] = useState<{ name: string; size: number } | null>(null);
@@ -166,7 +167,7 @@ export default function HomePage() {
 
   useEffect(() => {
     autoGrow();
-  }, [activeLang, captions]);
+  }, [activeLang, captions, captionLayoutMode]);
 
   // Poll job statuses while on result view if any target or job is pending/uploading
   useEffect(() => {
@@ -340,11 +341,15 @@ export default function HomePage() {
     }
   }
 
-  function updateCaption(field: 'title' | 'body', value: string) {
+  function updateCaptionForLang(lang: LangKey, field: 'title' | 'body', value: string) {
     setCaptions((prev) => ({
       ...prev,
-      [activeLang]: { ...prev[activeLang], [field]: value },
+      [lang]: { ...prev[lang], [field]: value },
     }));
+  }
+
+  function updateCaption(field: 'title' | 'body', value: string) {
+    updateCaptionForLang(activeLang, field, value);
   }
 
   async function runAutoTranslate() {
@@ -504,6 +509,13 @@ export default function HomePage() {
       config: channelConfigs[ch.id] || defaultConfigForChannel(ch, idx),
     }))
     .filter((item) => item.config.enabled);
+
+  const selectedPlatformsCount = enabledChannelEntries.reduce(
+    (sum, { config }) =>
+      sum + (config.ytEnabled ? 1 : 0) + (config.ttEnabled ? 1 : 0) + (config.igEnabled ? 1 : 0),
+    0
+  );
+  const igScheduledCount = enabledChannelEntries.filter(({ config }) => config.igEnabled).length;
 
   function getCtaLabel(): string {
     if (view === 'result') return '새 영상 올리기';
@@ -683,15 +695,17 @@ export default function HomePage() {
     <div className="min-h-screen">
       {/* Top HIG Glass Header */}
       <header className="sticky top-0 z-30 glass-bar bg-[var(--bg)]/80 border-b border-[var(--border)]">
-        <div className="max-w-2xl mx-auto px-5 h-14 flex items-center justify-between gap-2">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 lg:h-16 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <button
+              type="button"
               onClick={() => setView('composer')}
               className="text-base font-bold shrink-0"
             >
               자동 발행
             </button>
             <button
+              type="button"
               onClick={() => setShowChannelsModal(true)}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--secondary)] text-xs font-medium text-[var(--muted)] hover:text-[var(--fg)] transition shrink-0"
             >
@@ -701,12 +715,14 @@ export default function HomePage() {
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
+              type="button"
               onClick={resetComposer}
               className="text-xs font-semibold px-3 py-1.5 rounded-full bg-[#3182F6]/10 text-[#3182F6] hover:bg-[#3182F6]/15 transition"
             >
               + 새 영상
             </button>
             <button
+              type="button"
               onClick={() => {
                 refreshJobs();
                 setView(view === 'history' ? (latestJob ? 'result' : 'composer') : 'history');
@@ -723,7 +739,7 @@ export default function HomePage() {
         </div>
       </header>
 
-      <main className="max-w-2xl mx-auto px-5 pt-7 pb-32 space-y-6">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 lg:pt-8 pb-32 lg:pb-12 space-y-6">
         {/* ==================== COMPOSER VIEW ==================== */}
         {view === 'composer' && (
           <section className="space-y-5">
@@ -736,478 +752,618 @@ export default function HomePage() {
               </p>
             </div>
 
-            {/* Project Title & Draft Save Bar */}
-            <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-4 flex items-center gap-3">
-              <input
-                type="text"
-                value={projectName}
-                onChange={(e) => setProjectName(e.target.value)}
-                placeholder="프로젝트 이름 (예: 12월 신상 릴스)"
-                className="flex-1 min-w-0 rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:border-[#3182F6]"
-              />
-              <button
-                type="button"
-                onClick={handleSaveDraft}
-                disabled={isSavingDraft}
-                className="px-4 py-2.5 rounded-xl bg-[var(--secondary)] text-xs font-semibold hover:opacity-85 transition shrink-0 disabled:opacity-50"
-              >
-                {isSavingDraft ? '저장 중...' : activeJobId ? '초안 업데이트' : '초안 저장'}
-              </button>
-            </div>
-
-            {/* 1. Video Upload Card */}
-            <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-6">
-              <div className="flex items-center justify-between mb-3">
-                <span className="text-xs font-semibold text-[var(--muted)]">영상 파일</span>
-                <div className="flex items-center gap-2">
-                  {!envStatus.r2Configured && (
-                    <span className="text-[11px] text-[var(--muted)]">R2 미설정 (테스트 모드)</span>
-                  )}
-                  {selectedFile && (
-                    <button
-                      type="button"
-                      onClick={() => clearVideo(true)}
-                      className="text-xs font-semibold text-[var(--muted)] hover:text-[#F04452]"
-                    >
-                      제거
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {!selectedFile ? (
-                <label className="block cursor-pointer rounded-2xl border border-dashed border-[var(--border)] bg-[var(--bg)] p-6 text-center hover:border-[#3182F6] transition">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="video/*"
-                    className="hidden"
-                    onChange={handleFileSelect}
-                  />
-                  <div className="text-sm font-semibold">영상을 선택하세요 (선택 사항)</div>
-                  <div className="text-xs text-[var(--muted)] mt-1">
-                    MP4 · MOV · R2 직접 업로드 (문구만 저장해도 됩니다)
-                  </div>
-                </label>
-              ) : (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold truncate">{selectedFile.name}</div>
-                      <div className="text-xs text-[var(--muted)]">
-                        {(selectedFile.size / (1024 * 1024)).toFixed(1)} MB
-                      </div>
-                    </div>
-                    <span
-                      className={`text-xs font-semibold shrink-0 ${
-                        uploadState === 'done'
-                          ? 'text-[#00B493]'
-                          : uploadState === 'error'
-                            ? 'text-[#F04452]'
-                            : 'text-[#3182F6]'
-                      }`}
-                    >
-                      {uploadState === 'done'
-                        ? '업로드 완료'
-                        : uploadState === 'error'
-                          ? '업로드 실패'
-                          : `업로드 중 ${uploadProgress}%`}
-                    </span>
-                  </div>
-                  <div className="w-full h-1.5 bg-[var(--border)] rounded-full overflow-hidden">
-                    <div
-                      className={`h-full transition-all duration-150 ${
-                        uploadState === 'done'
-                          ? 'bg-[#00B493]'
-                          : uploadState === 'error'
-                            ? 'bg-[#F04452]'
-                            : 'bg-[#3182F6]'
-                      }`}
-                      style={{ width: `${uploadProgress}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* 2. Language Tabs & Captions */}
-            <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-6 space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="inline-flex p-1 rounded-full bg-[var(--secondary)]">
-                  {(['ko', 'zh', 'en'] as LangKey[]).map((lang) => (
-                    <button
-                      key={lang}
-                      type="button"
-                      onClick={() => setActiveLang(lang)}
-                      className={`px-4 py-1.5 rounded-full text-xs font-semibold transition ${
-                        activeLang === lang ? 'bg-[#3182F6] text-white' : 'text-[var(--fg)]'
-                      }`}
-                    >
-                      {lang === 'ko' ? '국문' : lang === 'zh' ? '중문' : '영문'}
-                    </button>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  onClick={handleTranslateClick}
-                  disabled={isTranslating}
-                  className="text-xs font-semibold text-[#3182F6] py-1.5 px-2 -mr-2 disabled:opacity-50"
-                >
-                  {isTranslating ? '번역 중...' : '국문 기준으로 자동 번역'}
-                </button>
-              </div>
-
-              <div className="space-y-4">
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <label className="text-xs font-semibold text-[var(--muted)]">제목</label>
-                      {activeLang === 'zh' && (
-                        <span
-                          className={`text-xs tabular-nums font-medium ${
-                            zhTitleLen > 20 ? 'text-[#F04452] font-bold' : 'text-[#00B493]'
-                          }`}
-                        >
-                          {zhTitleLen} / 20 (샤오홍슈)
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => copyText(captions[activeLang].title, '제목을 복사했어요')}
-                      className="text-xs font-semibold text-[#3182F6] py-1 px-2 -mr-2"
-                    >
-                      제목 복사
-                    </button>
-                  </div>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
+              {/* Left Column: Project Title, Video Upload, Captions */}
+              <div className="lg:col-span-7 xl:col-span-8 space-y-5">
+                {/* Project Title & Draft Save Bar */}
+                <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-4 flex items-center gap-3">
                   <input
                     type="text"
-                    value={captions[activeLang].title}
-                    onChange={(e) => updateCaption('title', e.target.value)}
-                    placeholder="제목을 입력하거나 붙여넣으세요"
-                    className="w-full rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:border-[#3182F6]"
+                    value={projectName}
+                    onChange={(e) => setProjectName(e.target.value)}
+                    placeholder="프로젝트 이름 (예: 12월 신상 릴스)"
+                    className="flex-1 min-w-0 rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:border-[#3182F6]"
                   />
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-semibold text-[var(--muted)]">문구</label>
-                    <button
-                      type="button"
-                      onClick={() => copyText(captions[activeLang].body, '문구를 복사했어요')}
-                      className="text-xs font-semibold text-[#3182F6] py-1 px-2 -mr-2"
-                    >
-                      문구 복사
-                    </button>
-                  </div>
-                  <textarea
-                    ref={bodyTextareaRef}
-                    rows={3}
-                    value={captions[activeLang].body}
-                    onChange={(e) => {
-                      updateCaption('body', e.target.value);
-                      autoGrow();
-                    }}
-                    placeholder="본문과 해시태그를 입력하거나 붙여넣으세요"
-                    className="w-full rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 text-sm leading-relaxed resize-none overflow-hidden focus:outline-none focus:border-[#3182F6]"
-                  />
-                </div>
-
-                <div className="pt-1 flex justify-end">
                   <button
                     type="button"
-                    onClick={() =>
-                      copyText(
-                        `${captions[activeLang].title}\n\n${captions[activeLang].body}`.trim(),
-                        '제목과 문구를 복사했어요'
-                      )
-                    }
-                    className="px-3.5 py-2 rounded-xl bg-[var(--secondary)] text-xs font-semibold hover:opacity-80 transition"
+                    onClick={handleSaveDraft}
+                    disabled={isSavingDraft}
+                    className="px-4 py-2.5 rounded-xl bg-[var(--secondary)] text-xs font-semibold hover:opacity-85 transition shrink-0 disabled:opacity-50"
                   >
-                    현재 언어 제목+문구 복사
+                    {isSavingDraft ? '저장 중...' : activeJobId ? '초안 업데이트' : '초안 저장'}
                   </button>
                 </div>
-              </div>
-            </div>
 
-            {/* 3. Channel Targets ON/OFF */}
-            <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-6 space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-xs font-semibold text-[var(--muted)]">발행할 채널 ON/OFF</div>
-                  <div className="text-xs text-[var(--muted)] mt-0.5">
-                    채널마다 발행할 플랫폼과 인스타 예약 시간을 다르게 설정할 수 있어요.
+                {/* 1. Video Upload Card */}
+                <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-5 lg:p-6">
+                  <div className="flex items-center justify-between mb-3">
+                    <span className="text-xs font-semibold text-[var(--muted)]">영상 파일</span>
+                    <div className="flex items-center gap-2">
+                      {!envStatus.r2Configured && (
+                        <span className="text-[11px] text-[var(--muted)]">R2 미설정 (테스트 모드)</span>
+                      )}
+                      {selectedFile && (
+                        <button
+                          type="button"
+                          onClick={() => clearVideo(true)}
+                          className="text-xs font-semibold text-[var(--muted)] hover:text-[#F04452]"
+                        >
+                          제거
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowChannelsModal(true)}
-                  className="text-xs font-semibold text-[#3182F6] shrink-0"
-                >
-                  + 채널 설정
-                </button>
-              </div>
 
-              {channels.length === 0 ? (
-                <div className="rounded-2xl bg-[var(--bg)] p-4 text-xs text-[var(--muted)] text-center">
-                  채널 정보를 불러오는 중이에요...
+                  {!selectedFile ? (
+                    <label className="block cursor-pointer rounded-2xl border border-dashed border-[var(--border)] bg-[var(--bg)] p-6 text-center hover:border-[#3182F6] transition">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="video/*"
+                        className="hidden"
+                        onChange={handleFileSelect}
+                      />
+                      <div className="text-sm font-semibold">영상을 선택하세요 (선택 사항)</div>
+                      <div className="text-xs text-[var(--muted)] mt-1">
+                        MP4 · MOV · R2 직접 업로드 (문구만 저장해도 됩니다)
+                      </div>
+                    </label>
+                  ) : (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl bg-[var(--bg)] border border-[var(--border)] px-4 py-3">
+                      <div className="min-w-0 flex items-center gap-3">
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold truncate">{selectedFile.name}</div>
+                          <div className="text-xs text-[var(--muted)]">
+                            {(selectedFile.size / (1024 * 1024)).toFixed(1)} MB
+                          </div>
+                        </div>
+                      </div>
+                      <div className="sm:w-56 shrink-0 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`text-xs font-semibold ${
+                              uploadState === 'done'
+                                ? 'text-[#00B493]'
+                                : uploadState === 'error'
+                                  ? 'text-[#F04452]'
+                                  : 'text-[#3182F6]'
+                            }`}
+                          >
+                            {uploadState === 'done'
+                              ? '업로드 완료'
+                              : uploadState === 'error'
+                                ? '업로드 실패'
+                                : `업로드 중 ${uploadProgress}%`}
+                          </span>
+                          <span className="text-[11px] tabular-nums text-[var(--muted)]">
+                            {uploadProgress}%
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 bg-[var(--border)] rounded-full overflow-hidden">
+                          <div
+                            className={`h-full transition-all duration-150 ${
+                              uploadState === 'done'
+                                ? 'bg-[#00B493]'
+                                : uploadState === 'error'
+                                  ? 'bg-[#F04452]'
+                                  : 'bg-[#3182F6]'
+                            }`}
+                            style={{ width: `${uploadProgress}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
-              ) : (
-                <div className="space-y-3">
-                  {channels.map((ch, idx) => {
-                    const cfg = channelConfigs[ch.id] || defaultConfigForChannel(ch, idx);
-                    const existingTarget: PublishTarget | undefined = activeJobObj?.targets?.find(
-                      (t) => t.channel_id === ch.id
-                    );
-                    const ytConn = Boolean(ch.accounts?.youtube);
-                    const ttConn = Boolean(ch.accounts?.tiktok);
-                    const igConn = Boolean(ch.accounts?.instagram);
 
-                    return (
-                      <div
-                        key={ch.id}
-                        className={`rounded-2xl border p-4 space-y-3 transition ${
-                          cfg.enabled
-                            ? 'bg-[var(--bg)] border-[#3182F6]/40'
-                            : 'bg-[var(--bg)]/50 border-[var(--border)] opacity-75'
-                        }`}
+                {/* 2. Language Tabs & Captions */}
+                <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-6 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2">
+                      {captionLayoutMode === 'tabs' ? (
+                        <div className="inline-flex p-1 rounded-full bg-[var(--secondary)]">
+                          {(['ko', 'zh', 'en'] as LangKey[]).map((lang) => (
+                            <button
+                              key={lang}
+                              type="button"
+                              onClick={() => setActiveLang(lang)}
+                              className={`px-4 py-1.5 rounded-full text-xs font-semibold transition ${
+                                activeLang === lang ? 'bg-[#3182F6] text-white' : 'text-[var(--fg)]'
+                              }`}
+                            >
+                              {lang === 'ko' ? '국문' : lang === 'zh' ? '중문' : '영문'}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-xs font-semibold text-[var(--muted)]">
+                          국문 · 중문 · 영문 한눈에 보기
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCaptionLayoutMode((prev) => (prev === 'tabs' ? 'compare' : 'tabs'))
+                        }
+                        className="hidden lg:inline-flex items-center px-3 py-1.5 rounded-full bg-[var(--secondary)] text-xs font-semibold text-[var(--fg)] hover:opacity-85 transition"
                       >
-                        {/* Channel Header + ON/OFF Toggle */}
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="min-w-0 flex items-center gap-2.5">
-                            <span
-                              className="w-3 h-3 rounded-full shrink-0"
-                              style={{ backgroundColor: ch.color || '#3182F6' }}
-                            />
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="text-sm font-bold truncate">{ch.name}</span>
-                                {ch.is_default && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted)] font-semibold">
-                                    기본
+                        {captionLayoutMode === 'compare' ? '탭 보기' : '3단 비교'}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleTranslateClick}
+                      disabled={isTranslating}
+                      className="text-xs font-semibold text-[#3182F6] py-1.5 px-2 -mr-2 disabled:opacity-50"
+                    >
+                      {isTranslating ? '번역 중...' : '국문 기준으로 자동 번역'}
+                    </button>
+                  </div>
+
+                  {captionLayoutMode === 'compare' ? (
+                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
+                      {(['ko', 'zh', 'en'] as LangKey[]).map((lang) => {
+                        const langLabel = lang === 'ko' ? '국문' : lang === 'zh' ? '중문' : '영문';
+                        const titleLen = captions[lang].title.length;
+                        return (
+                          <div
+                            key={lang}
+                            className="rounded-2xl bg-[var(--bg)] border border-[var(--border)] p-4 space-y-3 flex flex-col"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="text-xs font-bold">{langLabel}</span>
+                                {lang === 'zh' && (
+                                  <span
+                                    className={`text-[11px] tabular-nums font-medium ${
+                                      titleLen > 20 ? 'text-[#F04452] font-bold' : 'text-[#00B493]'
+                                    }`}
+                                  >
+                                    {titleLen}/20
                                   </span>
                                 )}
                               </div>
-                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                                <PlatformBadge
-                                  label="YT"
-                                  connected={ytConn}
-                                  accountName={ch.account_names?.youtube}
-                                />
-                                <PlatformBadge
-                                  label="TT"
-                                  connected={ttConn}
-                                  accountName={ch.account_names?.tiktok}
-                                />
-                                <PlatformBadge
-                                  label="IG"
-                                  connected={igConn}
-                                  accountName={ch.account_names?.instagram}
-                                />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  copyText(
+                                    `${captions[lang].title}\n\n${captions[lang].body}`.trim(),
+                                    `${langLabel} 제목과 문구를 복사했어요`
+                                  )
+                                }
+                                className="text-[11px] font-semibold text-[#3182F6] shrink-0"
+                              >
+                                전체 복사
+                              </button>
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between">
+                                <label className="text-[11px] font-semibold text-[var(--muted)]">제목</label>
+                                <button
+                                  type="button"
+                                  onClick={() => copyText(captions[lang].title, '제목을 복사했어요')}
+                                  className="text-[11px] font-semibold text-[#3182F6]"
+                                >
+                                  복사
+                                </button>
                               </div>
+                              <input
+                                type="text"
+                                value={captions[lang].title}
+                                onChange={(e) => updateCaptionForLang(lang, 'title', e.target.value)}
+                                placeholder={`${langLabel} 제목`}
+                                className="w-full rounded-xl bg-[var(--surface)] border border-[var(--border)] px-3 py-2 text-xs font-medium focus:outline-none focus:border-[#3182F6]"
+                              />
+                            </div>
+
+                            <div className="space-y-1 flex-1 flex flex-col">
+                              <div className="flex items-center justify-between">
+                                <label className="text-[11px] font-semibold text-[var(--muted)]">문구</label>
+                                <button
+                                  type="button"
+                                  onClick={() => copyText(captions[lang].body, '문구를 복사했어요')}
+                                  className="text-[11px] font-semibold text-[#3182F6]"
+                                >
+                                  복사
+                                </button>
+                              </div>
+                              <textarea
+                                rows={7}
+                                value={captions[lang].body}
+                                onChange={(e) => updateCaptionForLang(lang, 'body', e.target.value)}
+                                placeholder={`${langLabel} 본문과 해시태그`}
+                                className="w-full flex-1 rounded-xl bg-[var(--surface)] border border-[var(--border)] p-3 text-xs leading-relaxed resize-y focus:outline-none focus:border-[#3182F6]"
+                              />
                             </div>
                           </div>
-
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <label className="text-xs font-semibold text-[var(--muted)]">제목</label>
+                            {activeLang === 'zh' && (
+                              <span
+                                className={`text-xs tabular-nums font-medium ${
+                                  zhTitleLen > 20 ? 'text-[#F04452] font-bold' : 'text-[#00B493]'
+                                }`}
+                              >
+                                {zhTitleLen} / 20 (샤오홍슈)
+                              </span>
+                            )}
+                          </div>
                           <button
                             type="button"
-                            onClick={() => updateChannelConfig(ch.id, { enabled: !cfg.enabled })}
-                            className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition shrink-0 ${
-                              cfg.enabled
-                                ? 'bg-[#3182F6] text-white'
-                                : 'bg-[var(--secondary)] text-[var(--muted)]'
-                            }`}
+                            onClick={() => copyText(captions[activeLang].title, '제목을 복사했어요')}
+                            className="text-xs font-semibold text-[#3182F6] py-1 px-2 -mr-2"
                           >
-                            {cfg.enabled ? 'ON' : 'OFF'}
+                            제목 복사
                           </button>
                         </div>
+                        <input
+                          type="text"
+                          value={captions[activeLang].title}
+                          onChange={(e) => updateCaption('title', e.target.value)}
+                          placeholder="제목을 입력하거나 붙여넣으세요"
+                          className="w-full rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:border-[#3182F6]"
+                        />
+                      </div>
 
-                        {/* Existing target status badges when editing a saved project */}
-                        {existingTarget && (
-                          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border)] text-xs">
-                            {existingTarget.yt_enabled && (
-                              <span className="px-2 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)]">
-                                YT: <StatusText status={existingTarget.yt_status} />
-                                {existingTarget.yt_error ? ` (${existingTarget.yt_error})` : ''}
-                              </span>
-                            )}
-                            {existingTarget.tt_enabled && (
-                              <span className="px-2 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)]">
-                                TT: <StatusText status={existingTarget.tt_status} />
-                                {existingTarget.tt_error ? ` (${existingTarget.tt_error})` : ''}
-                              </span>
-                            )}
-                            {existingTarget.ig_enabled && (
-                              <span className="px-2 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)] inline-flex items-center gap-1.5">
-                                IG: <StatusText status={existingTarget.ig_status} />
-                                {existingTarget.ig_status === 'scheduled' && existingTarget.ig_schedule_at
-                                  ? ` (${new Date(existingTarget.ig_schedule_at).toLocaleString('ko-KR')})`
-                                  : ''}
-                                {existingTarget.ig_error ? ` (${existingTarget.ig_error})` : ''}
-                                {existingTarget.ig_status === 'scheduled' && activeJobObj && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleCancelIg(activeJobObj.id, existingTarget.id)}
-                                    className="text-[#F04452] font-semibold ml-1"
-                                  >
-                                    예약 취소
-                                  </button>
-                                )}
-                              </span>
-                            )}
-                          </div>
-                        )}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-semibold text-[var(--muted)]">문구</label>
+                          <button
+                            type="button"
+                            onClick={() => copyText(captions[activeLang].body, '문구를 복사했어요')}
+                            className="text-xs font-semibold text-[#3182F6] py-1 px-2 -mr-2"
+                          >
+                            문구 복사
+                          </button>
+                        </div>
+                        <textarea
+                          ref={bodyTextareaRef}
+                          rows={3}
+                          value={captions[activeLang].body}
+                          onChange={(e) => {
+                            updateCaption('body', e.target.value);
+                            autoGrow();
+                          }}
+                          placeholder="본문과 해시태그를 입력하거나 붙여넣으세요"
+                          className="w-full rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 text-sm leading-relaxed resize-none overflow-hidden focus:outline-none focus:border-[#3182F6]"
+                        />
+                      </div>
 
-                        {/* Per-channel platform toggles when enabled */}
-                        {cfg.enabled && (
-                          <div className="space-y-2.5 pt-2 border-t border-[var(--border)]">
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold">
-                                <input
-                                  type="checkbox"
-                                  checked={cfg.ytEnabled}
-                                  onChange={(e) =>
-                                    updateChannelConfig(ch.id, { ytEnabled: e.target.checked })
-                                  }
-                                  className="w-4 h-4 accent-[#3182F6]"
+                      <div className="pt-1 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyText(
+                              `${captions[activeLang].title}\n\n${captions[activeLang].body}`.trim(),
+                              '제목과 문구를 복사했어요'
+                            )
+                          }
+                          className="px-3.5 py-2 rounded-xl bg-[var(--secondary)] text-xs font-semibold hover:opacity-80 transition"
+                        >
+                          현재 언어 제목+문구 복사
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Right Sticky Column: Channel Targets ON/OFF + Desktop Publish CTA */}
+              <div className="lg:col-span-5 xl:col-span-4 lg:sticky lg:top-20 space-y-4">
+                {/* 3. Channel Targets ON/OFF */}
+                <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-5 lg:p-6 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-[var(--muted)]">발행할 채널 ON/OFF</div>
+                      <div className="text-xs text-[var(--muted)] mt-0.5">
+                        채널마다 발행할 플랫폼과 인스타 예약 시간을 다르게 설정할 수 있어요.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowChannelsModal(true)}
+                      className="text-xs font-semibold text-[#3182F6] shrink-0"
+                    >
+                      + 채널 설정
+                    </button>
+                  </div>
+
+                  {channels.length === 0 ? (
+                    <div className="rounded-2xl bg-[var(--bg)] p-4 text-xs text-[var(--muted)] text-center">
+                      채널 정보를 불러오는 중이에요...
+                    </div>
+                  ) : (
+                    <div className="space-y-3 lg:max-h-[calc(100vh-17rem)] lg:overflow-y-auto lg:pr-1">
+                      {channels.map((ch, idx) => {
+                        const cfg = channelConfigs[ch.id] || defaultConfigForChannel(ch, idx);
+                        const existingTarget: PublishTarget | undefined = activeJobObj?.targets?.find(
+                          (t) => t.channel_id === ch.id
+                        );
+                        const ytConn = Boolean(ch.accounts?.youtube);
+                        const ttConn = Boolean(ch.accounts?.tiktok);
+                        const igConn = Boolean(ch.accounts?.instagram);
+
+                        return (
+                          <div
+                            key={ch.id}
+                            className={`rounded-2xl border p-4 space-y-3 transition ${
+                              cfg.enabled
+                                ? 'bg-[var(--bg)] border-[#3182F6]/40'
+                                : 'bg-[var(--bg)]/50 border-[var(--border)] opacity-75'
+                            }`}
+                          >
+                            {/* Channel Header + ON/OFF Toggle */}
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="min-w-0 flex items-center gap-2.5">
+                                <span
+                                  className="w-3 h-3 rounded-full shrink-0"
+                                  style={{ backgroundColor: ch.color || '#3182F6' }}
                                 />
-                                <span>YouTube (비공개)</span>
-                              </label>
-                              {cfg.ytEnabled && !ytConn && (
-                                <button
-                                  type="button"
-                                  onClick={() => setShowChannelsModal(true)}
-                                  className="text-[11px] font-semibold text-[#F04452] hover:underline"
-                                >
-                                  연결하기
-                                </button>
-                              )}
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold">
-                                <input
-                                  type="checkbox"
-                                  checked={cfg.ttEnabled}
-                                  onChange={(e) =>
-                                    updateChannelConfig(ch.id, { ttEnabled: e.target.checked })
-                                  }
-                                  className="w-4 h-4 accent-[#3182F6]"
-                                />
-                                <span>TikTok</span>
-                              </label>
-                              {cfg.ttEnabled && !ttConn && (
-                                <button
-                                  type="button"
-                                  onClick={() => setShowChannelsModal(true)}
-                                  className="text-[11px] font-semibold text-[#F04452] hover:underline"
-                                >
-                                  연결하기
-                                </button>
-                              )}
-                            </div>
-
-                            <div className="space-y-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold">
-                                  <input
-                                    type="checkbox"
-                                    checked={cfg.igEnabled}
-                                    onChange={(e) =>
-                                      updateChannelConfig(ch.id, { igEnabled: e.target.checked })
-                                    }
-                                    className="w-4 h-4 accent-[#3182F6]"
-                                  />
-                                  <span>Instagram (예약)</span>
-                                </label>
-                                {cfg.igEnabled && !igConn && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setShowChannelsModal(true)}
-                                    className="text-[11px] font-semibold text-[#F04452] hover:underline"
-                                  >
-                                    연결하기
-                                  </button>
-                                )}
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="text-sm font-bold truncate">{ch.name}</span>
+                                    {ch.is_default && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted)] font-semibold">
+                                        기본
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                    <PlatformBadge
+                                      label="YT"
+                                      connected={ytConn}
+                                      accountName={ch.account_names?.youtube}
+                                    />
+                                    <PlatformBadge
+                                      label="TT"
+                                      connected={ttConn}
+                                      accountName={ch.account_names?.tiktok}
+                                    />
+                                    <PlatformBadge
+                                      label="IG"
+                                      connected={igConn}
+                                      accountName={ch.account_names?.instagram}
+                                    />
+                                  </div>
+                                </div>
                               </div>
 
-                              {cfg.igEnabled && (
-                                <div className="space-y-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] p-3">
-                                  <div className="flex items-center justify-between">
-                                    <span className="text-[11px] font-semibold text-[var(--muted)]">
-                                      업로드 언어
-                                    </span>
-                                    <div className="inline-flex gap-1">
-                                      {(['ko', 'en', 'zh'] as LangKey[]).map((l) => (
-                                        <button
-                                          key={l}
-                                          type="button"
-                                          onClick={() => updateChannelConfig(ch.id, { igLang: l })}
-                                          className={`px-2 py-1 rounded-lg text-[11px] font-semibold ${
-                                            cfg.igLang === l
-                                              ? 'bg-[#3182F6] text-white'
-                                              : 'bg-[var(--secondary)]'
-                                          }`}
-                                        >
-                                          {l === 'ko' ? '국문' : l === 'en' ? '영문' : '중문'}
-                                        </button>
-                                      ))}
-                                    </div>
-                                  </div>
-
-                                  <div className="flex flex-wrap gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        updateChannelConfig(ch.id, {
-                                          igScheduleAt: computeQuickSchedule(0, 19),
-                                        })
-                                      }
-                                      className="px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-[11px] font-medium hover:border-[#3182F6]"
-                                    >
-                                      오늘 19:00
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        updateChannelConfig(ch.id, {
-                                          igScheduleAt: computeQuickSchedule(1, 12),
-                                        })
-                                      }
-                                      className="px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-[11px] font-medium hover:border-[#3182F6]"
-                                    >
-                                      내일 12:00
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        updateChannelConfig(ch.id, {
-                                          igScheduleAt: computeQuickSchedule(1, 19),
-                                        })
-                                      }
-                                      className="px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-[11px] font-medium hover:border-[#3182F6]"
-                                    >
-                                      내일 19:00
-                                    </button>
-                                  </div>
-
-                                  <input
-                                    type="datetime-local"
-                                    value={cfg.igScheduleAt}
-                                    onChange={(e) =>
-                                      updateChannelConfig(ch.id, { igScheduleAt: e.target.value })
-                                    }
-                                    className="w-full rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3 py-2 text-xs font-medium focus:outline-none focus:border-[#3182F6]"
-                                  />
-                                </div>
-                              )}
+                              <button
+                                type="button"
+                                onClick={() => updateChannelConfig(ch.id, { enabled: !cfg.enabled })}
+                                className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition shrink-0 ${
+                                  cfg.enabled
+                                    ? 'bg-[#3182F6] text-white'
+                                    : 'bg-[var(--secondary)] text-[var(--muted)]'
+                                }`}
+                              >
+                                {cfg.enabled ? 'ON' : 'OFF'}
+                              </button>
                             </div>
+
+                            {/* Existing target status badges when editing a saved project */}
+                            {existingTarget && (
+                              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border)] text-xs">
+                                {existingTarget.yt_enabled && (
+                                  <span className="px-2 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)]">
+                                    YT: <StatusText status={existingTarget.yt_status} />
+                                    {existingTarget.yt_error ? ` (${existingTarget.yt_error})` : ''}
+                                  </span>
+                                )}
+                                {existingTarget.tt_enabled && (
+                                  <span className="px-2 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)]">
+                                    TT: <StatusText status={existingTarget.tt_status} />
+                                    {existingTarget.tt_error ? ` (${existingTarget.tt_error})` : ''}
+                                  </span>
+                                )}
+                                {existingTarget.ig_enabled && (
+                                  <span className="px-2 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)] inline-flex items-center gap-1.5">
+                                    IG: <StatusText status={existingTarget.ig_status} />
+                                    {existingTarget.ig_status === 'scheduled' && existingTarget.ig_schedule_at
+                                      ? ` (${new Date(existingTarget.ig_schedule_at).toLocaleString('ko-KR')})`
+                                      : ''}
+                                    {existingTarget.ig_error ? ` (${existingTarget.ig_error})` : ''}
+                                    {existingTarget.ig_status === 'scheduled' && activeJobObj && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleCancelIg(activeJobObj.id, existingTarget.id)}
+                                        className="text-[#F04452] font-semibold ml-1"
+                                      >
+                                        예약 취소
+                                      </button>
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Per-channel platform toggles when enabled */}
+                            {cfg.enabled && (
+                              <div className="space-y-2.5 pt-2 border-t border-[var(--border)]">
+                                <div className="flex items-center justify-between gap-2">
+                                  <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold">
+                                    <input
+                                      type="checkbox"
+                                      checked={cfg.ytEnabled}
+                                      onChange={(e) =>
+                                        updateChannelConfig(ch.id, { ytEnabled: e.target.checked })
+                                      }
+                                      className="w-4 h-4 accent-[#3182F6]"
+                                    />
+                                    <span>YouTube (비공개)</span>
+                                  </label>
+                                  {cfg.ytEnabled && !ytConn && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setShowChannelsModal(true)}
+                                      className="text-[11px] font-semibold text-[#F04452] hover:underline"
+                                    >
+                                      연결하기
+                                    </button>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center justify-between gap-2">
+                                  <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold">
+                                    <input
+                                      type="checkbox"
+                                      checked={cfg.ttEnabled}
+                                      onChange={(e) =>
+                                        updateChannelConfig(ch.id, { ttEnabled: e.target.checked })
+                                      }
+                                      className="w-4 h-4 accent-[#3182F6]"
+                                    />
+                                    <span>TikTok (비공개)</span>
+                                  </label>
+                                  {cfg.ttEnabled && !ttConn && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setShowChannelsModal(true)}
+                                      className="text-[11px] font-semibold text-[#F04452] hover:underline"
+                                    >
+                                      연결하기
+                                    </button>
+                                  )}
+                                </div>
+
+                                <div className="space-y-2">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold">
+                                      <input
+                                        type="checkbox"
+                                        checked={cfg.igEnabled}
+                                        onChange={(e) =>
+                                          updateChannelConfig(ch.id, { igEnabled: e.target.checked })
+                                        }
+                                        className="w-4 h-4 accent-[#3182F6]"
+                                      />
+                                      <span>Instagram (예약)</span>
+                                    </label>
+                                    {cfg.igEnabled && !igConn && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setShowChannelsModal(true)}
+                                        className="text-[11px] font-semibold text-[#F04452] hover:underline"
+                                      >
+                                        연결하기
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {cfg.igEnabled && (
+                                    <div className="space-y-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] p-3">
+                                      <div className="flex items-center justify-between">
+                                        <span className="text-[11px] font-semibold text-[var(--muted)]">
+                                          업로드 언어
+                                        </span>
+                                        <div className="inline-flex gap-1">
+                                          {(['ko', 'en', 'zh'] as LangKey[]).map((l) => (
+                                            <button
+                                              key={l}
+                                              type="button"
+                                              onClick={() => updateChannelConfig(ch.id, { igLang: l })}
+                                              className={`px-2 py-1 rounded-lg text-[11px] font-semibold ${
+                                                cfg.igLang === l
+                                                  ? 'bg-[#3182F6] text-white'
+                                                  : 'bg-[var(--secondary)]'
+                                              }`}
+                                            >
+                                              {l === 'ko' ? '국문' : l === 'en' ? '영문' : '중문'}
+                                            </button>
+                                          ))}
+                                        </div>
+                                      </div>
+
+                                      <div className="flex flex-wrap gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            updateChannelConfig(ch.id, {
+                                              igScheduleAt: computeQuickSchedule(0, 19),
+                                            })
+                                          }
+                                          className="px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-[11px] font-medium hover:border-[#3182F6]"
+                                        >
+                                          오늘 19:00
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            updateChannelConfig(ch.id, {
+                                              igScheduleAt: computeQuickSchedule(1, 12),
+                                            })
+                                          }
+                                          className="px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-[11px] font-medium hover:border-[#3182F6]"
+                                        >
+                                          내일 12:00
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            updateChannelConfig(ch.id, {
+                                              igScheduleAt: computeQuickSchedule(1, 19),
+                                            })
+                                          }
+                                          className="px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-[11px] font-medium hover:border-[#3182F6]"
+                                        >
+                                          내일 19:00
+                                        </button>
+                                      </div>
+
+                                      <input
+                                        type="datetime-local"
+                                        value={cfg.igScheduleAt}
+                                        onChange={(e) =>
+                                          updateChannelConfig(ch.id, { igScheduleAt: e.target.value })
+                                        }
+                                        className="w-full rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3 py-2 text-xs font-medium focus:outline-none focus:border-[#3182F6]"
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-              )}
+
+                {/* Desktop Inline Publish Summary & CTA Card */}
+                <div className="hidden lg:block rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-5 space-y-4">
+                  <div className="space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--muted)]">선택한 채널</span>
+                      <span className="font-bold">{enabledChannelEntries.length}개</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--muted)]">발행 플랫폼</span>
+                      <span className="font-bold">{selectedPlatformsCount}개</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--muted)]">인스타그램 예약</span>
+                      <span className="font-bold">{igScheduledCount}건</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleMainCta}
+                    disabled={isSubmitting}
+                    className="w-full h-[52px] rounded-[16px] bg-[#3182F6] text-white font-semibold text-[15px] hover:opacity-95 active:scale-[0.985] transition disabled:opacity-60"
+                  >
+                    {isSubmitting ? '처리 중...' : getCtaLabel()}
+                  </button>
+                </div>
+              </div>
             </div>
           </section>
         )}
@@ -1215,7 +1371,7 @@ export default function HomePage() {
         {/* ==================== RESULT VIEW ==================== */}
         {view === 'result' && latestJob && (
           <section className="space-y-6">
-            <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
               <div className="space-y-1.5">
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-semibold text-[#00B493]">접수 완료</span>
@@ -1228,136 +1384,147 @@ export default function HomePage() {
                   채널별 업로드 상태가 2.5초마다 자동 갱신돼요.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => openProject(latestJob)}
-                className="px-3.5 py-2 rounded-xl bg-[var(--secondary)] text-xs font-semibold shrink-0"
-              >
-                이 프로젝트 이어서 편집/재시도
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openProject(latestJob)}
+                  className="px-3.5 py-2 rounded-xl bg-[var(--secondary)] text-xs font-semibold shrink-0"
+                >
+                  이 프로젝트 이어서 편집/재시도
+                </button>
+                <button
+                  type="button"
+                  onClick={resetComposer}
+                  className="hidden lg:inline-flex px-4 py-2 rounded-xl bg-[#3182F6] text-white text-xs font-semibold shrink-0"
+                >
+                  새 영상 올리기
+                </button>
+              </div>
             </div>
 
-            <div className="space-y-3">
-              {(latestJob.targets || []).length > 0 ? (
-                (latestJob.targets || []).map((target) => {
-                  const ch = channelMap.get(target.channel_id);
-                  return (
-                    <div
-                      key={target.id}
-                      className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3"
-                    >
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="w-2.5 h-2.5 rounded-full"
-                          style={{ backgroundColor: ch?.color || '#3182F6' }}
-                        />
-                        <span className="text-sm font-bold">{ch?.name || '채널'}</span>
-                      </div>
-                      <div className="divide-y divide-[var(--border)]">
-                        {target.yt_enabled && (
-                          <div className="flex items-center justify-between py-2.5 first:pt-0 last:pb-0 gap-3">
-                            <div className="min-w-0">
-                              <div className="text-sm font-semibold">유튜브 쇼츠</div>
-                              <div className="text-xs text-[var(--muted)] truncate">
-                                {target.yt_error || (target.yt_video_id ? `Video ID: ${target.yt_video_id}` : '비공개 업로드')}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
+              <div className="lg:col-span-7 space-y-3">
+                {(latestJob.targets || []).length > 0 ? (
+                  (latestJob.targets || []).map((target) => {
+                    const ch = channelMap.get(target.channel_id);
+                    return (
+                      <div
+                        key={target.id}
+                        className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="w-2.5 h-2.5 rounded-full"
+                            style={{ backgroundColor: ch?.color || '#3182F6' }}
+                          />
+                          <span className="text-sm font-bold">{ch?.name || '채널'}</span>
+                        </div>
+                        <div className="divide-y divide-[var(--border)]">
+                          {target.yt_enabled && (
+                            <div className="flex items-center justify-between py-2.5 first:pt-0 last:pb-0 gap-3">
+                              <div className="min-w-0">
+                                <div className="text-sm font-semibold">유튜브 쇼츠</div>
+                                <div className="text-xs text-[var(--muted)] truncate">
+                                  {target.yt_error || (target.yt_video_id ? `Video ID: ${target.yt_video_id}` : '비공개 업로드')}
+                                </div>
                               </div>
+                              <StatusText status={target.yt_status} />
                             </div>
-                            <StatusText status={target.yt_status} />
-                          </div>
-                        )}
-                        {target.tt_enabled && (
-                          <div className="flex items-center justify-between py-2.5 first:pt-0 last:pb-0 gap-3">
-                            <div className="min-w-0">
-                              <div className="text-sm font-semibold">틱톡</div>
-                              <div className="text-xs text-[var(--muted)] truncate">
-                                {target.tt_error || '나만 보기(비공개) 업로드'}
+                          )}
+                          {target.tt_enabled && (
+                            <div className="flex items-center justify-between py-2.5 first:pt-0 last:pb-0 gap-3">
+                              <div className="min-w-0">
+                                <div className="text-sm font-semibold">틱톡</div>
+                                <div className="text-xs text-[var(--muted)] truncate">
+                                  {target.tt_error || '나만 보기(비공개) 업로드'}
+                                </div>
                               </div>
+                              <StatusText status={target.tt_status} />
                             </div>
-                            <StatusText status={target.tt_status} />
-                          </div>
-                        )}
-                        {target.ig_enabled && (
-                          <div className="flex items-center justify-between py-2.5 first:pt-0 last:pb-0 gap-3">
-                            <div className="min-w-0">
-                              <div className="text-sm font-semibold">인스타그램 릴스</div>
-                              <div className="text-xs text-[var(--muted)]">
-                                {target.ig_status === 'cancelled'
-                                  ? '예약 취소됨'
-                                  : target.ig_error
-                                    ? target.ig_error
-                                    : target.ig_schedule_at
-                                      ? `${new Date(target.ig_schedule_at).toLocaleString('ko-KR')} (${target.ig_lang.toUpperCase()})`
-                                      : '예약됨'}
+                          )}
+                          {target.ig_enabled && (
+                            <div className="flex items-center justify-between py-2.5 first:pt-0 last:pb-0 gap-3">
+                              <div className="min-w-0">
+                                <div className="text-sm font-semibold">인스타그램 릴스</div>
+                                <div className="text-xs text-[var(--muted)]">
+                                  {target.ig_status === 'cancelled'
+                                    ? '예약 취소됨'
+                                    : target.ig_error
+                                      ? target.ig_error
+                                      : target.ig_schedule_at
+                                        ? `${new Date(target.ig_schedule_at).toLocaleString('ko-KR')} (${target.ig_lang.toUpperCase()})`
+                                        : '예약됨'}
+                                </div>
                               </div>
+                              {target.ig_status === 'scheduled' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCancelIg(latestJob.id, target.id)}
+                                  className="text-xs font-semibold text-[#F04452] py-1 px-2 -mr-2 shrink-0"
+                                >
+                                  예약 취소
+                                </button>
+                              ) : (
+                                <StatusText status={target.ig_status} />
+                              )}
                             </div>
-                            {target.ig_status === 'scheduled' ? (
-                              <button
-                                type="button"
-                                onClick={() => handleCancelIg(latestJob.id, target.id)}
-                                className="text-xs font-semibold text-[#F04452] py-1 px-2 -mr-2 shrink-0"
-                              >
-                                예약 취소
-                              </button>
-                            ) : (
-                              <StatusText status={target.ig_status} />
-                            )}
-                          </div>
-                        )}
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })
-              ) : (
-                <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-6 text-sm text-[var(--muted)]">
-                  초안 상태로 저장되었어요.
-                </div>
-              )}
-            </div>
-
-            <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-6 space-y-4">
-              <div className="text-xs font-semibold text-[var(--muted)]">직접 복붙용 문구</div>
-              <div className="space-y-3">
-                {(['ko', 'zh', 'en'] as LangKey[]).map((k) => (
-                  <div key={k} className="rounded-2xl bg-[var(--bg)] p-4 space-y-2.5 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-sm">
-                        {k === 'ko' ? '국문' : k === 'zh' ? '중문' : '영문'}
-                      </span>
-                      <div className="flex gap-3">
-                        <button
-                          type="button"
-                          onClick={() => copyText(latestJob.captions[k].title, '제목을 복사했어요')}
-                          className="text-[#3182F6] font-semibold"
-                        >
-                          제목 복사
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => copyText(latestJob.captions[k].body, '문구를 복사했어요')}
-                          className="text-[#3182F6] font-semibold"
-                        >
-                          문구 복사
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            copyText(
-                              `${latestJob.captions[k].title}\n\n${latestJob.captions[k].body}`.trim(),
-                              '제목과 문구를 복사했어요'
-                            )
-                          }
-                          className="font-semibold"
-                        >
-                          전체 복사
-                        </button>
-                      </div>
-                    </div>
-                    <div className="font-semibold">{latestJob.captions[k].title || '(제목 없음)'}</div>
-                    <div className="text-[var(--muted)] whitespace-pre-line leading-relaxed">
-                      {latestJob.captions[k].body || '(문구 없음)'}
-                    </div>
+                    );
+                  })
+                ) : (
+                  <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-6 text-sm text-[var(--muted)]">
+                    초안 상태로 저장되었어요.
                   </div>
-                ))}
+                )}
+              </div>
+
+              <div className="lg:col-span-5 lg:sticky lg:top-20 rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-6 space-y-4">
+                <div className="text-xs font-semibold text-[var(--muted)]">직접 복붙용 문구</div>
+                <div className="space-y-3">
+                  {(['ko', 'zh', 'en'] as LangKey[]).map((k) => (
+                    <div key={k} className="rounded-2xl bg-[var(--bg)] p-4 space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-sm">
+                          {k === 'ko' ? '국문' : k === 'zh' ? '중문' : '영문'}
+                        </span>
+                        <div className="flex gap-3">
+                          <button
+                            type="button"
+                            onClick={() => copyText(latestJob.captions[k].title, '제목을 복사했어요')}
+                            className="text-[#3182F6] font-semibold"
+                          >
+                            제목 복사
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => copyText(latestJob.captions[k].body, '문구를 복사했어요')}
+                            className="text-[#3182F6] font-semibold"
+                          >
+                            문구 복사
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyText(
+                                `${latestJob.captions[k].title}\n\n${latestJob.captions[k].body}`.trim(),
+                                '제목과 문구를 복사했어요'
+                              )
+                            }
+                            className="font-semibold"
+                          >
+                            전체 복사
+                          </button>
+                        </div>
+                      </div>
+                      <div className="font-semibold">{latestJob.captions[k].title || '(제목 없음)'}</div>
+                      <div className="text-[var(--muted)] whitespace-pre-line leading-relaxed">
+                        {latestJob.captions[k].body || '(문구 없음)'}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           </section>
@@ -1420,63 +1587,65 @@ export default function HomePage() {
                 조건에 맞는 프로젝트가 없어요.
               </div>
             ) : (
-              <div className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {filteredJobs.map((job) => (
                   <div
                     key={job.id}
-                    className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3"
+                    className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-5 flex flex-col justify-between h-full gap-4"
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-bold truncate">
-                            {job.project_name || job.captions.ko.title || job.video_filename}
-                          </span>
-                          <OverallStatusBadge status={job.overall_status} />
-                        </div>
-                        <div className="text-xs text-[var(--muted)] mt-1">
-                          {job.video_filename} · {new Date(job.created_at).toLocaleString('ko-KR')}
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-bold truncate">
+                              {job.project_name || job.captions.ko.title || job.video_filename}
+                            </span>
+                            <OverallStatusBadge status={job.overall_status} />
+                          </div>
+                          <div className="text-xs text-[var(--muted)] mt-1">
+                            {job.video_filename} · {new Date(job.created_at).toLocaleString('ko-KR')}
+                          </div>
                         </div>
                       </div>
+
+                      {/* Per-channel target summary badges */}
+                      {(job.targets || []).length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {(job.targets || []).map((t) => {
+                            const ch = channelMap.get(t.channel_id);
+                            return (
+                              <div
+                                key={t.id}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-[11px]"
+                              >
+                                <span
+                                  className="w-2 h-2 rounded-full"
+                                  style={{ backgroundColor: ch?.color || '#3182F6' }}
+                                />
+                                <span className="font-semibold">{ch?.name || '채널'}</span>
+                                {t.yt_enabled && (
+                                  <span>
+                                    YT(<StatusText status={t.yt_status} />)
+                                  </span>
+                                )}
+                                {t.tt_enabled && (
+                                  <span>
+                                    TT(<StatusText status={t.tt_status} />)
+                                  </span>
+                                )}
+                                {t.ig_enabled && (
+                                  <span>
+                                    IG(<StatusText status={t.ig_status} />)
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
 
-                    {/* Per-channel target summary badges */}
-                    {(job.targets || []).length > 0 && (
-                      <div className="flex flex-wrap gap-2">
-                        {(job.targets || []).map((t) => {
-                          const ch = channelMap.get(t.channel_id);
-                          return (
-                            <div
-                              key={t.id}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-[11px]"
-                            >
-                              <span
-                                className="w-2 h-2 rounded-full"
-                                style={{ backgroundColor: ch?.color || '#3182F6' }}
-                              />
-                              <span className="font-semibold">{ch?.name || '채널'}</span>
-                              {t.yt_enabled && (
-                                <span>
-                                  YT(<StatusText status={t.yt_status} />)
-                                </span>
-                              )}
-                              {t.tt_enabled && (
-                                <span>
-                                  TT(<StatusText status={t.tt_status} />)
-                                </span>
-                              )}
-                              {t.ig_enabled && (
-                                <span>
-                                  IG(<StatusText status={t.ig_status} />)
-                                </span>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border)]">
+                    <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[var(--border)]">
                       <button
                         type="button"
                         onClick={() => openProject(job)}
@@ -1526,10 +1695,10 @@ export default function HomePage() {
         )}
       </main>
 
-      {/* Bottom Floating Glass CTA */}
+      {/* Mobile Bottom Floating Glass CTA */}
       {view !== 'history' && (
-        <div className="fixed bottom-0 inset-x-0 z-30 glass-bar bg-[var(--bg)]/85 border-t border-[var(--border)] p-4">
-          <div className="max-w-2xl mx-auto">
+        <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 glass-bar bg-[var(--bg)]/85 border-t border-[var(--border)] p-4">
+          <div className="max-w-7xl mx-auto">
             <button
               type="button"
               onClick={handleMainCta}
@@ -1545,7 +1714,7 @@ export default function HomePage() {
       {/* Channels & Accounts Modal */}
       {showChannelsModal && (
         <div className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center p-4">
-          <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] max-w-lg w-full max-h-[85vh] overflow-y-auto p-6 space-y-5 shadow-2xl">
+          <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] max-w-2xl w-full max-h-[85vh] overflow-y-auto p-6 space-y-5 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-bold">채널 및 계정 관리</h3>
               <button
@@ -1705,7 +1874,7 @@ export default function HomePage() {
 
       {/* Toast */}
       {toast && (
-        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-[#191F28] text-white text-xs font-semibold shadow-lg">
+        <div className="fixed bottom-24 lg:bottom-8 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-[#191F28] text-white text-xs font-semibold shadow-lg">
           {toast}
         </div>
       )}
@@ -1770,4 +1939,4 @@ function StatusText({ status }: { status: string }) {
     return <span className="text-xs font-semibold text-[var(--muted)]">건너뜀</span>;
   }
   return <span className="text-xs font-semibold text-[#3182F6]">진행 중</span>;
-                                }
+}
