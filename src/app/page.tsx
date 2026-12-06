@@ -1056,28 +1056,28 @@ export default function HomePage() {
                 </div>
               </div>
 
-              {/* Right Sticky Column: Channel Targets ON/OFF + Desktop Publish CTA */}
+              {/* Right Sticky Column: Channel Targets ON/OFF + Desktop Publish CTA */} 
               <div className="lg:col-span-5 xl:col-span-4 lg:sticky lg:top-20 space-y-4">
                 {/* 3. Channel Targets ON/OFF */}
-                <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-5 lg:p-6 space-y-4">
+                <div className="rounded-[24px] bg-[var(--surface)] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_2px_12px_rgba(0,0,0,0.03)] p-5 space-y-4">
                   <div className="flex items-center justify-between gap-2">
                     <div>
-                      <div className="text-xs font-semibold text-[var(--muted)]">발행할 채널 ON/OFF</div>
-                      <div className="text-xs text-[var(--muted)] mt-0.5">
-                        채널마다 발행할 플랫폼과 인스타 예약 시간을 다르게 설정할 수 있어요.
+                      <div className="text-[17px] font-bold tracking-tight">발행 채널</div>
+                      <div className="text-[13px] text-[var(--muted)] mt-0.5">
+                        채널마다 올릴 플랫폼을 선택하세요
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => setShowChannelsModal(true)}
-                      className="text-xs font-semibold text-[#3182F6] shrink-0"
+                      className="text-[13px] font-semibold text-[#3182F6] hover:opacity-80 shrink-0"
                     >
-                      + 채널 설정
+                      + 채널 관리
                     </button>
                   </div>
 
                   {channels.length === 0 ? (
-                    <div className="rounded-2xl bg-[var(--bg)] p-4 text-xs text-[var(--muted)] text-center">
+                    <div className="rounded-[18px] bg-[#F9FAFB] dark:bg-white/[0.04] p-4 text-[13px] text-[var(--muted)] text-center">
                       채널 정보를 불러오는 중이에요...
                     </div>
                   ) : (
@@ -1091,81 +1091,96 @@ export default function HomePage() {
                         const ttConn = Boolean(ch.accounts?.tiktok);
                         const igConn = Boolean(ch.accounts?.instagram);
 
+                        const platformRows = [
+                          {
+                            key: 'youtube' as Platform,
+                            label: 'YouTube',
+                            subLabel: '비공개',
+                            checked: cfg.ytEnabled,
+                            connected: ytConn,
+                            onToggle: () => updateChannelConfig(ch.id, { ytEnabled: !cfg.ytEnabled }),
+                          },
+                          {
+                            key: 'tiktok' as Platform,
+                            label: 'TikTok',
+                            subLabel: '비공개',
+                            checked: cfg.ttEnabled,
+                            connected: ttConn,
+                            onToggle: () => updateChannelConfig(ch.id, { ttEnabled: !cfg.ttEnabled }),
+                          },
+                          {
+                            key: 'instagram' as Platform,
+                            label: 'Instagram',
+                            subLabel: '예약',
+                            checked: cfg.igEnabled,
+                            connected: igConn,
+                            onToggle: () => updateChannelConfig(ch.id, { igEnabled: !cfg.igEnabled }),
+                          },
+                        ];
+
                         return (
                           <div
                             key={ch.id}
-                            className={`rounded-2xl border p-4 space-y-3 transition ${
+                            className={`rounded-[18px] bg-[#F9FAFB] dark:bg-white/[0.04] p-4 space-y-3 transition-colors ${
                               cfg.enabled
-                                ? 'bg-[var(--bg)] border-[#3182F6]/40'
-                                : 'bg-[var(--bg)]/50 border-[var(--border)] opacity-75'
+                                ? 'ring-1 ring-black/[0.06] dark:ring-white/[0.1]'
+                                : 'opacity-75'
                             }`}
                           >
-                            {/* Channel Header + ON/OFF Toggle */}
+                            {/* Channel Header + iOS/Toss Switch Toggle */}
                             <div className="flex items-center justify-between gap-3">
                               <div className="min-w-0 flex items-center gap-2.5">
                                 <span
-                                  className="w-3 h-3 rounded-full shrink-0"
+                                  className="w-2.5 h-2.5 rounded-full shrink-0"
                                   style={{ backgroundColor: ch.color || '#3182F6' }}
                                 />
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    <span className="text-sm font-bold truncate">{ch.name}</span>
-                                    {ch.is_default && (
-                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted)] font-semibold">
-                                        기본
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                                    <PlatformBadge
-                                      label="YT"
-                                      connected={ytConn}
-                                      accountName={ch.account_names?.youtube}
-                                    />
-                                    <PlatformBadge
-                                      label="TT"
-                                      connected={ttConn}
-                                      accountName={ch.account_names?.tiktok}
-                                    />
-                                    <PlatformBadge
-                                      label="IG"
-                                      connected={igConn}
-                                      accountName={ch.account_names?.instagram}
-                                    />
-                                  </div>
-                                </div>
+                                <span className="text-[15px] font-semibold tracking-tight truncate">
+                                  {ch.name}
+                                </span>
+                                {ch.is_default && (
+                                  <span className="text-[11px] font-medium text-[var(--muted)] bg-black/[0.05] dark:bg-white/[0.08] px-1.5 py-0.5 rounded-md shrink-0">
+                                    기본
+                                  </span>
+                                )}
                               </div>
 
                               <button
                                 type="button"
+                                role="switch"
+                                aria-checked={cfg.enabled}
+                                aria-label={`${ch.name} 활성화`}
                                 onClick={() => updateChannelConfig(ch.id, { enabled: !cfg.enabled })}
-                                className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition shrink-0 ${
+                                className={`relative inline-flex h-[26px] w-[46px] shrink-0 cursor-pointer items-center rounded-full p-[2px] transition-colors duration-200 ${
                                   cfg.enabled
-                                    ? 'bg-[#3182F6] text-white'
-                                    : 'bg-[var(--secondary)] text-[var(--muted)]'
+                                    ? 'bg-[#3182F6]'
+                                    : 'bg-[#D1D6DB] dark:bg-white/20'
                                 }`}
                               >
-                                {cfg.enabled ? 'ON' : 'OFF'}
+                                <span
+                                  className={`pointer-events-none inline-block h-[22px] w-[22px] rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.2)] transition-transform duration-200 ${
+                                    cfg.enabled ? 'translate-x-[20px]' : 'translate-x-0'
+                                  }`}
+                                />
                               </button>
                             </div>
 
                             {/* Existing target status badges when editing a saved project */}
                             {existingTarget && (
-                              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border)] text-xs">
+                              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-black/[0.06] dark:border-white/[0.08] text-xs">
                                 {existingTarget.yt_enabled && (
-                                  <span className="px-2 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)]">
+                                  <span className="px-2 py-1 rounded-lg bg-[var(--surface)] border border-black/[0.06] dark:border-white/[0.08]">
                                     YT: <StatusText status={existingTarget.yt_status} />
                                     {existingTarget.yt_error ? ` (${existingTarget.yt_error})` : ''}
                                   </span>
                                 )}
                                 {existingTarget.tt_enabled && (
-                                  <span className="px-2 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)]">
+                                  <span className="px-2 py-1 rounded-lg bg-[var(--surface)] border border-black/[0.06] dark:border-white/[0.08]">
                                     TT: <StatusText status={existingTarget.tt_status} />
                                     {existingTarget.tt_error ? ` (${existingTarget.tt_error})` : ''}
                                   </span>
                                 )}
                                 {existingTarget.ig_enabled && (
-                                  <span className="px-2 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)] inline-flex items-center gap-1.5">
+                                  <span className="px-2 py-1 rounded-lg bg-[var(--surface)] border border-black/[0.06] dark:border-white/[0.08] inline-flex items-center gap-1.5">
                                     IG: <StatusText status={existingTarget.ig_status} />
                                     {existingTarget.ig_status === 'scheduled' && existingTarget.ig_schedule_at
                                       ? ` (${new Date(existingTarget.ig_schedule_at).toLocaleString('ko-KR')})`
@@ -1185,150 +1200,142 @@ export default function HomePage() {
                               </div>
                             )}
 
-                            {/* Per-channel platform toggles when enabled */}
+                            {/* Per-channel platform rows when enabled */}
                             {cfg.enabled && (
-                              <div className="space-y-2.5 pt-2 border-t border-[var(--border)]">
-                                <div className="flex items-center justify-between gap-2">
-                                  <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold">
-                                    <input
-                                      type="checkbox"
-                                      checked={cfg.ytEnabled}
-                                      onChange={(e) =>
-                                        updateChannelConfig(ch.id, { ytEnabled: e.target.checked })
-                                      }
-                                      className="w-4 h-4 accent-[#3182F6]"
-                                    />
-                                    <span>YouTube (비공개)</span>
-                                  </label>
-                                  {cfg.ytEnabled && !ytConn && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setShowChannelsModal(true)}
-                                      className="text-[11px] font-semibold text-[#F04452] hover:underline"
+                              <div className="space-y-1 pt-2 border-t border-black/[0.06] dark:border-white/[0.08]">
+                                {platformRows.map((row) => (
+                                  <div key={row.key}>
+                                    <div
+                                      onClick={row.onToggle}
+                                      className="w-full flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
                                     >
-                                      연결하기
-                                    </button>
-                                  )}
-                                </div>
-
-                                <div className="flex items-center justify-between gap-2">
-                                  <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold">
-                                    <input
-                                      type="checkbox"
-                                      checked={cfg.ttEnabled}
-                                      onChange={(e) =>
-                                        updateChannelConfig(ch.id, { ttEnabled: e.target.checked })
-                                      }
-                                      className="w-4 h-4 accent-[#3182F6]"
-                                    />
-                                    <span>TikTok (비공개)</span>
-                                  </label>
-                                  {cfg.ttEnabled && !ttConn && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setShowChannelsModal(true)}
-                                      className="text-[11px] font-semibold text-[#F04452] hover:underline"
-                                    >
-                                      연결하기
-                                    </button>
-                                  )}
-                                </div>
-
-                                <div className="space-y-2">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold">
-                                      <input
-                                        type="checkbox"
-                                        checked={cfg.igEnabled}
-                                        onChange={(e) =>
-                                          updateChannelConfig(ch.id, { igEnabled: e.target.checked })
-                                        }
-                                        className="w-4 h-4 accent-[#3182F6]"
-                                      />
-                                      <span>Instagram (예약)</span>
-                                    </label>
-                                    {cfg.igEnabled && !igConn && (
                                       <button
                                         type="button"
-                                        onClick={() => setShowChannelsModal(true)}
-                                        className="text-[11px] font-semibold text-[#F04452] hover:underline"
+                                        role="checkbox"
+                                        aria-checked={row.checked}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          row.onToggle();
+                                        }}
+                                        className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
                                       >
-                                        연결하기
+                                        <span
+                                          className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                                            row.checked
+                                              ? 'bg-[#3182F6] text-white'
+                                              : 'border-[1.5px] border-[#D1D6DB] dark:border-white/25'
+                                          }`}
+                                        >
+                                          {row.checked && (
+                                            <svg
+                                              viewBox="0 0 12 12"
+                                              fill="none"
+                                              className="w-3 h-3"
+                                              aria-hidden="true"
+                                            >
+                                              <path
+                                                d="M2.5 6.2L4.9 8.6L9.5 3.6"
+                                                stroke="currentColor"
+                                                strokeWidth="1.8"
+                                                strokeLinecap="round"
+                                                strokeLinejoin="round"
+                                              />
+                                            </svg>
+                                          )}
+                                        </span>
+                                        <span className="flex items-baseline gap-1.5 min-w-0">
+                                          <span className="text-[14px] font-medium">{row.label}</span>
+                                          <span className="text-[12px] text-[var(--muted)]">
+                                            {row.subLabel}
+                                          </span>
+                                        </span>
                                       </button>
+                                      {!row.connected && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setShowChannelsModal(true);
+                                          }}
+                                          className="text-[12px] font-semibold text-[#3182F6] bg-[#3182F6]/10 hover:bg-[#3182F6]/15 px-2.5 py-1 rounded-full shrink-0 transition-colors"
+                                        >
+                                          연결
+                                        </button>
+                                      )}
+                                    </div>
+
+                                    {row.key === 'instagram' && cfg.igEnabled && (
+                                      <div className="rounded-xl bg-[var(--surface)] border border-black/[0.06] dark:border-white/[0.08] p-3 mt-1 space-y-2.5">
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="text-[12px] font-medium text-[var(--muted)]">
+                                            업로드 언어
+                                          </span>
+                                          <div className="inline-flex bg-[#F2F4F6] dark:bg-white/[0.06] p-0.5 rounded-lg">
+                                            {(['ko', 'en', 'zh'] as LangKey[]).map((l) => (
+                                              <button
+                                                key={l}
+                                                type="button"
+                                                onClick={() => updateChannelConfig(ch.id, { igLang: l })}
+                                                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
+                                                  cfg.igLang === l
+                                                    ? 'bg-[var(--surface)] text-[var(--fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
+                                                    : 'text-[var(--muted)] hover:text-[var(--fg)]'
+                                                }`}
+                                              >
+                                                {l === 'ko' ? '국문' : l === 'en' ? '영문' : '중문'}
+                                              </button>
+                                            ))}
+                                          </div>
+                                        </div>
+
+                                        <div className="flex flex-wrap gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              updateChannelConfig(ch.id, {
+                                                igScheduleAt: computeQuickSchedule(0, 19),
+                                              })
+                                            }
+                                            className="px-2.5 py-1 rounded-lg bg-[#F2F4F6] dark:bg-white/[0.06] text-[11px] font-medium hover:bg-black/[0.06] dark:hover:bg-white/[0.1] transition-colors"
+                                          >
+                                            오늘 19:00
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              updateChannelConfig(ch.id, {
+                                                igScheduleAt: computeQuickSchedule(1, 12),
+                                              })
+                                            }
+                                            className="px-2.5 py-1 rounded-lg bg-[#F2F4F6] dark:bg-white/[0.06] text-[11px] font-medium hover:bg-black/[0.06] dark:hover:bg-white/[0.1] transition-colors"
+                                          >
+                                            내일 12:00
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              updateChannelConfig(ch.id, {
+                                                igScheduleAt: computeQuickSchedule(1, 19),
+                                              })
+                                            }
+                                            className="px-2.5 py-1 rounded-lg bg-[#F2F4F6] dark:bg-white/[0.06] text-[11px] font-medium hover:bg-black/[0.06] dark:hover:bg-white/[0.1] transition-colors"
+                                          >
+                                            내일 19:00
+                                          </button>
+                                        </div>
+
+                                        <input
+                                          type="datetime-local"
+                                          value={cfg.igScheduleAt}
+                                          onChange={(e) =>
+                                            updateChannelConfig(ch.id, { igScheduleAt: e.target.value })
+                                          }
+                                          className="w-full rounded-lg bg-[#F9FAFB] dark:bg-white/[0.04] border border-black/[0.06] dark:border-white/[0.08] px-3 py-2 text-xs font-medium focus:outline-none focus:border-[#3182F6]"
+                                        />
+                                      </div>
                                     )}
                                   </div>
-
-                                  {cfg.igEnabled && (
-                                    <div className="space-y-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] p-3">
-                                      <div className="flex items-center justify-between">
-                                        <span className="text-[11px] font-semibold text-[var(--muted)]">
-                                          업로드 언어
-                                        </span>
-                                        <div className="inline-flex gap-1">
-                                          {(['ko', 'en', 'zh'] as LangKey[]).map((l) => (
-                                            <button
-                                              key={l}
-                                              type="button"
-                                              onClick={() => updateChannelConfig(ch.id, { igLang: l })}
-                                              className={`px-2 py-1 rounded-lg text-[11px] font-semibold ${
-                                                cfg.igLang === l
-                                                  ? 'bg-[#3182F6] text-white'
-                                                  : 'bg-[var(--secondary)]'
-                                              }`}
-                                            >
-                                              {l === 'ko' ? '국문' : l === 'en' ? '영문' : '중문'}
-                                            </button>
-                                          ))}
-                                        </div>
-                                      </div>
-
-                                      <div className="flex flex-wrap gap-1.5">
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            updateChannelConfig(ch.id, {
-                                              igScheduleAt: computeQuickSchedule(0, 19),
-                                            })
-                                          }
-                                          className="px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-[11px] font-medium hover:border-[#3182F6]"
-                                        >
-                                          오늘 19:00
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            updateChannelConfig(ch.id, {
-                                              igScheduleAt: computeQuickSchedule(1, 12),
-                                            })
-                                          }
-                                          className="px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-[11px] font-medium hover:border-[#3182F6]"
-                                        >
-                                          내일 12:00
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            updateChannelConfig(ch.id, {
-                                              igScheduleAt: computeQuickSchedule(1, 19),
-                                            })
-                                          }
-                                          className="px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-[11px] font-medium hover:border-[#3182F6]"
-                                        >
-                                          내일 19:00
-                                        </button>
-                                      </div>
-
-                                      <input
-                                        type="datetime-local"
-                                        value={cfg.igScheduleAt}
-                                        onChange={(e) =>
-                                          updateChannelConfig(ch.id, { igScheduleAt: e.target.value })
-                                        }
-                                        className="w-full rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3 py-2 text-xs font-medium focus:outline-none focus:border-[#3182F6]"
-                                      />
-                                    </div>
-                                  )}
-                                </div>
+                                ))}
                               </div>
                             )}
                           </div>
@@ -1939,4 +1946,4 @@ function StatusText({ status }: { status: string }) {
     return <span className="text-xs font-semibold text-[var(--muted)]">건너뜀</span>;
   }
   return <span className="text-xs font-semibold text-[#3182F6]">진행 중</span>;
-}
+                }
