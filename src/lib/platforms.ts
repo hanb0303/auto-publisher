@@ -29,10 +29,28 @@ export async function uploadToYouTubePrivate(params: {
     process.env.GOOGLE_CLIENT_SECRET,
     process.env.GOOGLE_REDIRECT_URI
   );
+  const expiryMs = acc.expiresAt ? new Date(acc.expiresAt).getTime() : 0;
   oauth2Client.setCredentials({
     access_token: acc.accessToken,
     refresh_token: acc.refreshToken ?? undefined,
+    ...(expiryMs ? { expiry_date: expiryMs } : {}),
   });
+
+  if (acc.refreshToken && (!expiryMs || expiryMs < Date.now() + 120_000)) {
+    const { credentials } = await oauth2Client.refreshAccessToken();
+    if (credentials.access_token) {
+      oauth2Client.setCredentials(credentials);
+      await saveSocialAccount({
+        channelId: params.channelId,
+        platform: 'youtube',
+        accessToken: credentials.access_token,
+        refreshToken: credentials.refresh_token ?? acc.refreshToken,
+        expiresAt: credentials.expiry_date
+          ? new Date(credentials.expiry_date).toISOString()
+          : null,
+      });
+    }
+  }
 
   const downloadUrl = await createDownloadPresignedUrl(params.r2ObjectKey);
   const mediaRes = await fetch(downloadUrl);
