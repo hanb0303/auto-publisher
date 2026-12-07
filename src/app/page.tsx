@@ -202,6 +202,7 @@ export default function HomePage() {
 
   useEffect(() => {
     if (!draftLoadedRef.current || activeJobId !== null) return;
+    if (!projectName && !captionTitle && !captionBody) return;
     try {
       const payload: LocalDraftV2 = { projectName, projectLang, captionTitle, captionBody, channelConfigs };
       localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
@@ -215,34 +216,46 @@ export default function HomePage() {
   }, [captionBody]);
 
   // Poll job statuses while on result view if any target or job is pending/uploading
-  useEffect(() => {
-    if (view !== 'result' || !latestJob) return;
-    const targetBusy = (latestJob.targets || []).some(
-      (t) =>
-        t.yt_status === 'pending' ||
-        t.yt_status === 'uploading' ||
-        t.tt_status === 'pending' ||
-        t.tt_status === 'uploading'
+  const latestJobId = latestJob?.id ?? null;
+  const isResultPolling =
+    view === 'result' &&
+    Boolean(
+      latestJob &&
+        ((latestJob.targets || []).some(
+          (t) =>
+            t.yt_status === 'pending' ||
+            t.yt_status === 'uploading' ||
+            t.tt_status === 'pending' ||
+            t.tt_status === 'uploading'
+        ) ||
+          latestJob.yt_status === 'pending' ||
+          latestJob.yt_status === 'uploading' ||
+          latestJob.tt_status === 'pending' ||
+          latestJob.tt_status === 'uploading')
     );
-    const legacyBusy =
-      latestJob.yt_status === 'pending' ||
-      latestJob.yt_status === 'uploading' ||
-      latestJob.tt_status === 'pending' ||
-      latestJob.tt_status === 'uploading';
-    if (!targetBusy && !legacyBusy) return;
 
+  useEffect(() => {
+    if (!isResultPolling || !latestJobId) return;
+    const controller = new AbortController();
     const interval = setInterval(async () => {
-      const res = await fetch('/api/jobs');
-      if (!res.ok) return;
-      const data = await res.json();
-      const list = (data.jobs || []) as PublishJob[];
-      setJobs(list);
-      const found = list.find((j) => j.id === latestJob.id);
-      if (found) setLatestJob(found);
+      try {
+        const res = await fetch('/api/jobs', { signal: controller.signal });
+        if (!res.ok) return;
+        const data = await res.json();
+        const list = (data.jobs || []) as PublishJob[];
+        setJobs(list);
+        const found = list.find((j) => j.id === latestJobId);
+        if (found) setLatestJob(found);
+      } catch {
+        // ignore transient network or abort errors
+      }
     }, 2500);
 
-    return () => clearInterval(interval);
-  }, [view, latestJob]);
+    return () => {
+      controller.abort();
+      clearInterval(interval);
+    };
+  }, [isResultPolling, latestJobId]);
 
   async function refreshStatus() {
     try {
@@ -452,6 +465,10 @@ export default function HomePage() {
   }
 
   function openProject(job: PublishJob) {
+    if (xhrRef.current) {
+      xhrRef.current.abort();
+      xhrRef.current = null;
+    }
     setActiveJobId(job.id);
     setLatestJob(job);
     setProjectName(job.project_name || '');
@@ -557,9 +574,9 @@ export default function HomePage() {
         r2_object_key: r2ObjectKey,
         file_size: selectedFile?.size || 0,
         captions: buildPackedCaptions(),
-        // Only used when creating a new draft
+        // Syncs draft language & channel on both POST and PATCH (ignored if already published)
         lang: projectLang,
-        channel_id: activeJobId ? undefined : pinnedChannel?.id,
+        channel_id: pinnedChannel?.id || '',
       };
       const res = await fetch(activeJobId ? `/api/jobs/${activeJobId}` : '/api/jobs', {
         method: activeJobId ? 'PATCH' : 'POST',
@@ -805,7 +822,7 @@ export default function HomePage() {
   return (
     <div className="min-h-screen">
       {/* Top HIG Glass Header */}
-      <header className="sticky top-0 z-30 glass-bar bg-[var(--bg)]/80 border-b border-[var(--border)]">
+      <header className="sticky top-0 z-30 glass-bar bg-[var(--bg)]/95 border-b border-[var(--border)]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 lg:h-16 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <button
@@ -832,7 +849,7 @@ export default function HomePage() {
               type="button"
               onClick={resetComposer}
               className={`text-xs font-semibold px-3 py-1.5 rounded-full transition ${
-                view === 'composer'
+                view === 'composer' && activeJobId === null
                   ? 'bg-[#3182F6] text-white'
                   : 'bg-[#3182F6]/10 text-[#3182F6] hover:bg-[#3182F6]/15'
               }`}
@@ -884,7 +901,7 @@ export default function HomePage() {
               {/* Left Column: Project Title, Video Upload, Captions */}
               <div className="lg:col-span-7 xl:col-span-8 space-y-5">
                 {/* Project Title & Draft Save Bar */}
-                <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-4 flex items-center gap-3">
+                <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-4 flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3">
                   {/* Project language (KO / EN) */}
                   <div
                     role="radiogroup"
@@ -913,13 +930,13 @@ export default function HomePage() {
                     value={projectName}
                     onChange={(e) => setProjectName(e.target.value)}
                     placeholder="프로젝트 이름 (예: 99육회본가)"
-                    className="flex-1 min-w-0 rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:border-[#3182F6]"
+                    className="order-3 sm:order-2 w-full sm:w-auto sm:flex-1 min-w-0 rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:border-[#3182F6]"
                   />
                   <button
                     type="button"
                     onClick={handleSaveDraft}
                     disabled={isSavingDraft}
-                    className="px-4 py-2.5 rounded-xl bg-[var(--secondary)] text-xs font-semibold hover:opacity-85 transition shrink-0 disabled:opacity-50"
+                    className="order-2 sm:order-3 ml-auto sm:ml-0 px-4 py-2.5 rounded-xl bg-[var(--secondary)] text-xs font-semibold hover:opacity-85 transition shrink-0 disabled:opacity-50"
                   >
                     {isSavingDraft ? '저장 중...' : activeJobId ? '초안 업데이트' : '초안 저장'}
                   </button>
@@ -1565,8 +1582,8 @@ export default function HomePage() {
         {/* ==================== PROJECTS BOARD (HISTORY) ==================== */}
         {view === 'history' && (
           <section className="space-y-5">
-            <div className="flex items-center justify-between">
-              <div>
+            <div className="flex flex-wrap items-start sm:items-center justify-between gap-3">
+              <div className="min-w-0">
                 <h1 className="text-[24px] font-bold">프로젝트 보드</h1>
                 <p className="text-sm text-[var(--muted)] mt-1">
                   영상별 초안·발행 상태와 채널별 결과를 관리하세요.
@@ -1803,13 +1820,13 @@ export default function HomePage() {
               className="rounded-2xl bg-[var(--bg)] border border-[var(--border)] p-4 space-y-3"
             >
               <div className="text-xs font-semibold text-[var(--muted)]">새 채널 추가</div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <input
                   type="text"
                   value={newChannelName}
                   onChange={(e) => setNewChannelName(e.target.value)}
                   placeholder="예: 국문 채널 / English Channel"
-                  className="flex-1 rounded-xl bg-[var(--surface)] border border-[var(--border)] px-3 py-2 text-xs font-medium focus:outline-none focus:border-[#3182F6]"
+                  className="flex-1 min-w-[160px] rounded-xl bg-[var(--surface)] border border-[var(--border)] px-3 py-2 text-xs font-medium focus:outline-none focus:border-[#3182F6]"
                 />
                 <button
                   type="submit"
@@ -1819,12 +1836,13 @@ export default function HomePage() {
                   {isCreatingChannel ? '추가 중...' : '추가'}
                 </button>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[11px] text-[var(--muted)]">색상</span>
-                {CHANNEL_COLORS.map((color) => (
+                {CHANNEL_COLORS.map((color, cIdx) => (
                   <button
                     key={color}
                     type="button"
+                    aria-label={`채널 색상 ${cIdx + 1}`}
                     onClick={() => setNewChannelColor(color)}
                     className={`w-5 h-5 rounded-full transition ${
                       newChannelColor === color ? 'ring-2 ring-offset-2 ring-[#3182F6]' : ''

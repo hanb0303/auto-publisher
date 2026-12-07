@@ -719,6 +719,32 @@ export async function updatePublishTarget(
   return store.targets[idx];
 }
 
+export async function deleteDraftTargets(jobId: string): Promise<void> {
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { error } = await supabase
+      .from('publish_targets')
+      .delete()
+      .eq('job_id', jobId)
+      .eq('yt_enabled', false)
+      .eq('tt_enabled', false)
+      .eq('ig_enabled', false);
+    if (error) throw error;
+    return;
+  }
+  const store = await readLocalStore();
+  store.targets = store.targets.filter(
+    (t) =>
+      !(
+        t.job_id === jobId &&
+        !t.yt_enabled &&
+        !t.tt_enabled &&
+        !t.ig_enabled
+      )
+  );
+  await writeLocalStore(store);
+}
+
 export async function cancelScheduledInstagramTarget(
   targetId: string
 ): Promise<{ ok: boolean; target?: PublishTarget; reason?: string }> {

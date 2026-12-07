@@ -1,7 +1,15 @@
+import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { deleteJob, getJob, updateJob } from '@/lib/store';
+import {
+  deleteDraftTargets,
+  deleteJob,
+  getChannel,
+  getJob,
+  updateJob,
+  upsertPublishTarget,
+} from '@/lib/store';
 import { deleteR2Object } from '@/lib/r2';
-import { CaptionsMap, PublishJob } from '@/lib/types';
+import { CaptionsMap, LangKey, PublishJob } from '@/lib/types';
 
 export async function PATCH(
   req: NextRequest,
@@ -34,10 +42,52 @@ export async function PATCH(
       patch.captions = body.captions as CaptionsMap;
     }
 
+    const rawLang = body.lang;
+    const lang: LangKey | undefined =
+      rawLang === 'ko' || rawLang === 'en' || rawLang === 'zh' ? rawLang : undefined;
+    if (lang) {
+      patch.ig_lang = lang;
+    }
+
     const updated = await updateJob(id, patch);
     if (!updated) {
       return NextResponse.json({ error: '프로젝트를 찾을 수 없어요.' }, { status: 404 });
     }
+
+    const existingFull = await getJob(id);
+    const hasPublishedOrActiveTarget = (existingFull?.targets || []).some(
+      (t) => t.yt_enabled || t.tt_enabled || t.ig_enabled
+    );
+
+    const rawChannelId = body.channel_id ?? body.channelId;
+    if (!hasPublishedOrActiveTarget && (typeof rawChannelId === 'string' || lang)) {
+      const targetChannel =
+        typeof rawChannelId === 'string' && rawChannelId.trim()
+          ? await getChannel(rawChannelId.trim())
+          : null;
+      await deleteDraftTargets(id);
+      if (targetChannel) {
+        const now = new Date().toISOString();
+        const resolvedLang = lang || targetChannel.default_lang || 'ko';
+        await upsertPublishTarget({
+          id: crypto.randomUUID(),
+          job_id: id,
+          channel_id: targetChannel.id,
+          lang: resolvedLang,
+          yt_enabled: false,
+          yt_status: 'skipped',
+          tt_enabled: false,
+          tt_status: 'skipped',
+          ig_enabled: false,
+          ig_lang: resolvedLang,
+          ig_schedule_at: null,
+          ig_status: 'skipped',
+          created_at: now,
+          updated_at: now,
+        });
+      }
+    }
+
     const full = await getJob(id);
     return NextResponse.json({ job: full || updated });
   } catch (err) {

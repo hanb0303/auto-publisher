@@ -1,7 +1,13 @@
 import crypto from 'crypto';
 
 function getKey(): Buffer {
-  const raw = process.env.TOKEN_ENCRYPTION_KEY || 'dev-fallback-key-32-bytes-long!!';
+  const raw = process.env.TOKEN_ENCRYPTION_KEY;
+  if (!raw) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('TOKEN_ENCRYPTION_KEY 환경변수가 설정되지 않았어요.');
+    }
+    return crypto.createHash('sha256').update('dev-fallback-key-32-bytes-long!!').digest();
+  }
   if (/^[0-9a-fA-F]{64}$/.test(raw)) {
     return Buffer.from(raw, 'hex');
   }

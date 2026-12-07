@@ -10,10 +10,13 @@ export interface OAuthStatePayload {
 }
 
 function getSigningKey(): Buffer {
-  const raw =
-    process.env.OAUTH_STATE_SECRET ||
-    process.env.TOKEN_ENCRYPTION_KEY ||
-    'dev-fallback-key-32-bytes-long!!';
+  const raw = process.env.OAUTH_STATE_SECRET || process.env.TOKEN_ENCRYPTION_KEY;
+  if (!raw) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('OAUTH_STATE_SECRET 또는 TOKEN_ENCRYPTION_KEY 환경변수가 필요해요.');
+    }
+    return crypto.createHmac('sha256', 'dev-fallback-key-32-bytes-long!!').update('oauth-state-v1').digest();
+  }
   return crypto.createHmac('sha256', raw).update('oauth-state-v1').digest();
 }
 
