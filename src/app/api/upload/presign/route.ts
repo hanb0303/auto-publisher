@@ -8,6 +8,7 @@ export async function POST(req: NextRequest) {
     const filename = String(body.filename || 'video.mp4');
     const contentType = String(body.contentType || 'video/mp4');
     const isScheduled = Boolean(body.isScheduled);
+    const isDraft = Boolean(body.isDraft);
 
     if (!['video/mp4', 'video/quicktime'].includes(contentType)) {
       return NextResponse.json(
@@ -16,7 +17,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const prefix = isScheduled ? 'uploads/scheduled' : 'uploads/temp';
+    // drafts/: kept until the project is deleted (no lifecycle rule)
+    const prefix = isDraft ? 'uploads/drafts' : isScheduled ? 'uploads/scheduled' : 'uploads/temp';
     const ext = filename.toLowerCase().endsWith('.mov') ? 'mov' : 'mp4';
     const objectKey = `${prefix}/${Date.now()}-${crypto.randomUUID()}.${ext}`;
 

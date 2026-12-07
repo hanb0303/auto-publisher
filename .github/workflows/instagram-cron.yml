@@ -1,0 +1,36 @@
+# Instagram 예약 릴스 게시 스케줄러
+# Vercel Hobby 플랜은 1분 단위 크론을 지원하지 않아 GitHub Actions로 대신 호출합니다.
+# 필요 설정 (GitHub 저장소 Settings → Secrets and variables → Actions):
+#   - CRON_SECRET (Secret): Vercel 환경변수 CRON_SECRET과 같은 값 (Vercel에 설정했다면 필수)
+#   - APP_URL (Variable, 선택): 기본값 https://auto-publisher-orpin.vercel.app
+# 참고: GitHub 예약 실행은 몇 분 늦게 시작될 수 있습니다.
+name: Instagram scheduler
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  run-cron:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Call /api/cron/instagram
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          APP_URL: ${{ vars.APP_URL || 'https://auto-publisher-orpin.vercel.app' }}
+        run: |
+          if [ -n "$CRON_SECRET" ]; then
+            AUTH=(-H "Authorization: Bearer $CRON_SECRET")
+          else
+            AUTH=()
+          fi
+          code=$(curl -sS -o /tmp/out.json -w '%{http_code}' "${AUTH[@]}" "$APP_URL/api/cron/instagram")
+          echo "HTTP $code"
+          cat /tmp/out.json; echo
+          if [ "$code" = "401" ]; then
+            echo "::warning::CRON_SECRET이 맞지 않아요. GitHub Secrets에 Vercel과 같은 CRON_SECRET을 넣어주세요."
+            exit 0
+          fi
+          test "$code" -lt 500

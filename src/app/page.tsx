@@ -4,11 +4,29 @@ import React, { useEffect, useRef, useState } from 'react';
 import type {
   CaptionsMap,
   Channel,
+  LangKey,
   Platform,
   ProjectOverallStatus,
   PublishJob,
   PublishTarget,
 } from '@/lib/types';
+
+type ProjectLang = 'ko' | 'en';
+
+const LANG_LABEL: Record<ProjectLang, string> = { ko: 'KO', en: 'EN' };
+
+function channelLang(ch?: Channel | null): ProjectLang {
+  return ch?.default_lang === 'en' ? 'en' : 'ko';
+}
+
+/** Project language = language of its first target, else whichever caption slot has text. */
+function jobLang(job: PublishJob): ProjectLang {
+  const t = (job.targets || [])[0];
+  if (t?.lang === 'en' || t?.lang === 'ko') return t.lang;
+  const hasKo = Boolean(job.captions?.ko?.title || job.captions?.ko?.body);
+  const hasEn = Boolean(job.captions?.en?.title || job.captions?.en?.body);
+  return !hasKo && hasEn ? 'en' : 'ko';
+}
 
 interface ChannelConfig {
   enabled: boolean;
@@ -20,6 +38,7 @@ interface ChannelConfig {
 
 interface LocalDraftV2 {
   projectName: string;
+  projectLang?: ProjectLang;
   captionTitle: string;
   captionBody: string;
   captions?: CaptionsMap;
@@ -34,10 +53,19 @@ function defaultConfigForChannel(ch: Channel, index: number): ChannelConfig {
   return {
     enabled: isPrimary,
     ytEnabled: true,
-    ttEnabled: true,
+    ttEnabled: false,
     igEnabled: false,
     igScheduleAt: '',
   };
+}
+
+/** Fresh configs for a new project: only channels whose language matches are switched on. */
+function configsForLang(channels: Channel[], lang: ProjectLang): Record<string, ChannelConfig> {
+  const out: Record<string, ChannelConfig> = {};
+  channels.forEach((ch, idx) => {
+    out[ch.id] = { ...defaultConfigForChannel(ch, idx), enabled: channelLang(ch) === lang };
+  });
+  return out;
 }
 
 function toDatetimeLocal(iso: string): string {
@@ -85,10 +113,13 @@ export default function HomePage() {
 
   const [view, setView] = useState<'composer' | 'result' | 'history'>('history');
   const [filterChannelId, setFilterChannelId] = useState<string>('all');
+  const [filterLang, setFilterLang] = useState<'all' | ProjectLang>('all');
+  const [projectLang, setProjectLang] = useState<ProjectLang>('ko');
 
   const [showChannelsModal, setShowChannelsModal] = useState(false);
   const [newChannelName, setNewChannelName] = useState('');
   const [newChannelColor, setNewChannelColor] = useState(CHANNEL_COLORS[0]);
+  const [newChannelLang, setNewChannelLang] = useState<ProjectLang>('ko');
   const [isCreatingChannel, setIsCreatingChannel] = useState(false);
   const [isTranslating, setIsTranslating] = useState(false);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
@@ -117,6 +148,7 @@ export default function HomePage() {
       if (saved) {
         const parsed = JSON.parse(saved) as Partial<LocalDraftV2>;
         if (typeof parsed.projectName === 'string') setProjectName(parsed.projectName);
+        if (parsed.projectLang === 'en' || parsed.projectLang === 'ko') setProjectLang(parsed.projectLang);
         if (typeof parsed.captionTitle === 'string') {
             setCaptionTitle(parsed.captionTitle);
           } else if (parsed.captions) {
@@ -171,12 +203,12 @@ export default function HomePage() {
   useEffect(() => {
     if (!draftLoadedRef.current || activeJobId !== null) return;
     try {
-      const payload: LocalDraftV2 = { projectName, captionTitle, captionBody, channelConfigs };
+      const payload: LocalDraftV2 = { projectName, projectLang, captionTitle, captionBody, channelConfigs };
       localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // ignore storage quota errors
     }
-  }, [activeJobId, projectName, captionTitle, captionBody, channelConfigs]);
+  }, [activeJobId, projectName, projectLang, captionTitle, captionBody, channelConfigs]);
 
   useEffect(() => {
     autoGrow();
@@ -228,7 +260,7 @@ export default function HomePage() {
         const next: Record<string, ChannelConfig> = { ...prev };
         fetchedChannels.forEach((ch, idx) => {
           if (!next[ch.id]) {
-            next[ch.id] = defaultConfigForChannel(ch, idx);
+            next[ch.id] = { ...defaultConfigForChannel(ch, idx), enabled: channelLang(ch) === 'ko' };
           }
         });
         return next;
@@ -282,8 +314,6 @@ export default function HomePage() {
     setUploadState('uploading');
     setUploadProgress(0);
 
-    const anyIgEnabled = Object.values(channelConfigs).some((c) => c.enabled && c.igEnabled);
-
     try {
       const presignRes = await fetch('/api/upload/presign', {
         method: 'POST',
@@ -291,7 +321,8 @@ export default function HomePage() {
         body: JSON.stringify({
           filename: file.name,
           contentType: file.type || 'video/mp4',
-          isScheduled: anyIgEnabled,
+          // Videos may wait in the queue for days → keep them in drafts/ (no auto-delete)
+          isDraft: true,
         }),
       });
       const presignJson = await presignRes.json();
@@ -355,11 +386,31 @@ export default function HomePage() {
   }
 
   function buildPackedCaptions(): CaptionsMap {
-    return {
-      ko: { title: captionTitle, body: captionBody },
+    const packed: CaptionsMap = {
+      ko: { title: '', body: '' },
       zh: { title: '', body: '' },
       en: { title: '', body: '' },
     };
+    packed[projectLang] = { title: captionTitle, body: captionBody };
+    return packed;
+  }
+
+  /** Switch KO/EN. For projects not yet published, auto-select only channels of that language. */
+  function handleChangeProjectLang(lang: ProjectLang) {
+    if (lang === projectLang) return;
+    setProjectLang(lang);
+    const alreadyPublished = Boolean(
+      activeJobObj?.targets?.some((t) => t.yt_enabled || t.tt_enabled || t.ig_enabled)
+    );
+    if (alreadyPublished) return;
+    setChannelConfigs((prev) => {
+      const next: Record<string, ChannelConfig> = { ...prev };
+      channels.forEach((ch, idx) => {
+        const base = prev[ch.id] || defaultConfigForChannel(ch, idx);
+        next[ch.id] = { ...base, enabled: channelLang(ch) === lang };
+      });
+      return next;
+    });
   }
 
   async function handleTranslateToEnglish() {
@@ -404,8 +455,14 @@ export default function HomePage() {
     setActiveJobId(job.id);
     setLatestJob(job);
     setProjectName(job.project_name || '');
-    setCaptionTitle(job.captions?.ko?.title || job.captions?.en?.title || job.captions?.zh?.title || '');
-    setCaptionBody(job.captions?.ko?.body || job.captions?.en?.body || job.captions?.zh?.body || '');
+    let lang = jobLang(job);
+    const other: ProjectLang = lang === 'ko' ? 'en' : 'ko';
+    const slotEmpty = !job.captions?.[lang]?.title && !job.captions?.[lang]?.body;
+    const otherHasText = Boolean(job.captions?.[other]?.title || job.captions?.[other]?.body);
+    if (slotEmpty && otherHasText) lang = other;
+    setProjectLang(lang);
+    setCaptionTitle(job.captions?.[lang]?.title || job.captions?.zh?.title || '');
+    setCaptionBody(job.captions?.[lang]?.body || job.captions?.zh?.body || '');
     if (job.r2_object_key) {
       setSelectedFile({ name: job.video_filename || 'video.mp4', size: job.file_size || 0 });
       setR2ObjectKey(job.r2_object_key);
@@ -421,7 +478,18 @@ export default function HomePage() {
     const nextConfigs: Record<string, ChannelConfig> = {};
     channels.forEach((ch) => {
       const target = (job.targets || []).find((t) => t.channel_id === ch.id);
-      if (target) {
+      const isDraftTarget =
+        target && !target.yt_enabled && !target.tt_enabled && !target.ig_enabled;
+      if (target && isDraftTarget) {
+        // Draft pinned to this channel (e.g. registered from Google Drive)
+        nextConfigs[ch.id] = {
+          enabled: true,
+          ytEnabled: true,
+          ttEnabled: false,
+          igEnabled: false,
+          igScheduleAt: '',
+        };
+      } else if (target) {
         nextConfigs[ch.id] = {
           enabled: true,
           ytEnabled: target.yt_enabled,
@@ -443,9 +511,10 @@ export default function HomePage() {
         };
       } else {
         nextConfigs[ch.id] = {
-          enabled: false,
+          // Unpinned draft: pre-select channels whose language matches
+          enabled: (!job.targets || job.targets.length === 0) && channelLang(ch) === lang,
           ytEnabled: true,
-          ttEnabled: true,
+          ttEnabled: false,
           igEnabled: false,
           igScheduleAt: '',
         };
@@ -460,14 +529,11 @@ export default function HomePage() {
     clearVideo(false);
     setActiveJobId(null);
     setProjectName('');
+    setProjectLang('ko');
     setCaptionTitle('');
     setCaptionBody('');
     setLatestJob(null);
-    const fresh: Record<string, ChannelConfig> = {};
-    channels.forEach((ch, idx) => {
-      fresh[ch.id] = defaultConfigForChannel(ch, idx);
-    });
-    setChannelConfigs(fresh);
+    setChannelConfigs(configsForLang(channels, 'ko'));
     localStorage.removeItem(DRAFT_STORAGE_KEY);
     setView('composer');
     showToast('새 프로젝트 작성을 시작해요');
@@ -480,12 +546,20 @@ export default function HomePage() {
     }
     setIsSavingDraft(true);
     try {
+      const pinnedChannel = channels.find(
+        (ch, idx) =>
+          (channelConfigs[ch.id] || defaultConfigForChannel(ch, idx)).enabled &&
+          channelLang(ch) === projectLang
+      );
       const payload = {
         project_name: projectName.trim() || null,
         video_filename: selectedFile?.name || '문구_전용_초안.mp4',
         r2_object_key: r2ObjectKey,
         file_size: selectedFile?.size || 0,
         captions: buildPackedCaptions(),
+        // Only used when creating a new draft
+        lang: projectLang,
+        channel_id: activeJobId ? undefined : pinnedChannel?.id,
       };
       const res = await fetch(activeJobId ? `/api/jobs/${activeJobId}` : '/api/jobs', {
         method: activeJobId ? 'PATCH' : 'POST',
@@ -556,7 +630,7 @@ export default function HomePage() {
         ytEnabled: config.ytEnabled,
         ttEnabled: config.ttEnabled,
         igEnabled: config.igEnabled,
-        lang: 'ko',
+        lang: projectLang,
         igScheduleAt:
           config.igEnabled && config.igScheduleAt
             ? new Date(config.igScheduleAt).toISOString()
@@ -644,7 +718,11 @@ export default function HomePage() {
       const res = await fetch('/api/channels', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: newChannelName.trim(), color: newChannelColor }),
+        body: JSON.stringify({
+          name: newChannelName.trim(),
+          color: newChannelColor,
+          default_lang: newChannelLang,
+        }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || '채널 추가에 실패했어요');
@@ -658,6 +736,30 @@ export default function HomePage() {
     }
   }
 
+  async function handleUpdateChannel(
+    channelId: string,
+    patch: { name?: string; default_lang?: LangKey }
+  ) {
+    try {
+      const res = await fetch(`/api/channels/${channelId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || '채널 수정에 실패했어요');
+      await refreshStatus();
+      showToast(patch.default_lang ? '채널 언어를 바꿨어요' : '채널 이름을 바꿨어요');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '채널 수정에 실패했어요');
+    }
+  }
+
+  function handleRenameChannel(ch: Channel) {
+    const name = window.prompt('새 채널 이름 (예: 국문 채널, English Channel)', ch.name);
+    if (name === null || !name.trim() || name.trim() === ch.name) return;
+    handleUpdateChannel(ch.id, { name: name.trim() });
+  }
 
   async function handleDeleteChannel(channelId: string) {
     try {
@@ -689,10 +791,16 @@ export default function HomePage() {
 
   const activeJobObj = activeJobId ? jobs.find((j) => j.id === activeJobId) || latestJob : null;
   const channelMap = new Map(channels.map((c) => [c.id, c]));
-  const filteredJobs =
-    filterChannelId === 'all'
-      ? jobs
-      : jobs.filter((j) => (j.targets || []).some((t) => t.channel_id === filterChannelId));
+  const filteredJobs = jobs
+    .filter(
+      (j) =>
+        filterChannelId === 'all' || (j.targets || []).some((t) => t.channel_id === filterChannelId)
+    )
+    .filter((j) => filterLang === 'all' || jobLang(j) === filterLang);
+  const langCounts = {
+    ko: jobs.filter((j) => jobLang(j) === 'ko').length,
+    en: jobs.filter((j) => jobLang(j) === 'en').length,
+  };
 
   return (
     <div className="min-h-screen">
@@ -765,10 +873,10 @@ export default function HomePage() {
                 ← 프로젝트 보드
               </button>
               <h1 className="text-[26px] font-bold leading-snug tracking-tight">
-                영상 하나, 채널별 ON/OFF로 한 번에
+                영상 언어를 고르고, 그 언어 채널로 발행
               </h1>
               <p className="text-sm text-[var(--muted)] mt-1">
-                국·중·영 문구를 준비하고 발행할 채널과 플랫폼만 켜세요.
+                국문 영상은 국문 채널, 영문 영상은 영문 채널로 올라가요.
               </p>
             </div>
 
@@ -777,11 +885,34 @@ export default function HomePage() {
               <div className="lg:col-span-7 xl:col-span-8 space-y-5">
                 {/* Project Title & Draft Save Bar */}
                 <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-4 flex items-center gap-3">
+                  {/* Project language (KO / EN) */}
+                  <div
+                    role="radiogroup"
+                    aria-label="영상 언어"
+                    className="inline-flex shrink-0 rounded-xl bg-[var(--bg)] border border-[var(--border)] p-0.5"
+                  >
+                    {(['ko', 'en'] as ProjectLang[]).map((l) => (
+                      <button
+                        key={l}
+                        type="button"
+                        role="radio"
+                        aria-checked={projectLang === l}
+                        onClick={() => handleChangeProjectLang(l)}
+                        className={`px-3 py-2 rounded-[10px] text-xs font-bold transition ${
+                          projectLang === l
+                            ? 'bg-[#3182F6] text-white'
+                            : 'text-[var(--muted)] hover:text-[var(--fg)]'
+                        }`}
+                      >
+                        {LANG_LABEL[l]}
+                      </button>
+                    ))}
+                  </div>
                   <input
                     type="text"
                     value={projectName}
                     onChange={(e) => setProjectName(e.target.value)}
-                    placeholder="프로젝트 이름 (예: 12월 신상 릴스)"
+                    placeholder="프로젝트 이름 (예: 99육회본가)"
                     className="flex-1 min-w-0 rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:border-[#3182F6]"
                   />
                   <button
@@ -879,16 +1010,24 @@ export default function HomePage() {
                 {/* 2. Single Caption Card */}
               <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-6 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
-                  <h2 className="text-[17px] font-bold tracking-tight">제목 및 본문</h2>
+                  <h2 className="text-[17px] font-bold tracking-tight">
+                    제목 및 본문{' '}
+                    <span className="ml-1 align-middle text-[11px] font-bold px-1.5 py-0.5 rounded-md bg-[#3182F6]/10 text-[#3182F6]">
+                      {LANG_LABEL[projectLang]}
+                    </span>
+                  </h2>
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleTranslateToEnglish}
-                      disabled={isTranslating}
-                      className="px-3 py-1.5 rounded-full bg-[#3182F6]/10 text-xs font-semibold text-[#3182F6] hover:bg-[#3182F6]/15 transition disabled:opacity-50"
-                    >
-                      {isTranslating ? '변환 중...' : '영문으로 변환'}
-                    </button>
+                    {projectLang === 'en' && (
+                      <button
+                        type="button"
+                        onClick={handleTranslateToEnglish}
+                        disabled={isTranslating}
+                        title="한글로 적은 문구를 영어로 바꿔요 (보조 기능)"
+                        className="px-2 py-1.5 text-[11px] font-medium text-[var(--muted)] hover:text-[#3182F6] transition disabled:opacity-50"
+                      >
+                        {isTranslating ? '번역 중...' : '한글 → 영문 번역'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() =>
@@ -1039,6 +1178,15 @@ export default function HomePage() {
                                     기본
                                   </span>
                                 )}
+                                <span
+                                  className={`text-[11px] font-bold px-1.5 py-0.5 rounded-md shrink-0 ${
+                                    channelLang(ch) === projectLang
+                                      ? 'bg-[#3182F6]/10 text-[#3182F6]'
+                                      : 'bg-black/[0.05] dark:bg-white/[0.08] text-[var(--muted)]'
+                                  }`}
+                                >
+                                  {LANG_LABEL[channelLang(ch)]}
+                                </span>
                               </div>
 
                               <button
@@ -1060,6 +1208,12 @@ export default function HomePage() {
                                 />
                               </button>
                             </div>
+
+                            {cfg.enabled && channelLang(ch) !== projectLang && (
+                              <div className="rounded-xl bg-[#FF6B00]/10 text-[#C2410C] dark:text-[#FDBA74] text-[12px] font-medium px-3 py-2">
+                                이 영상은 {LANG_LABEL[projectLang]}인데 {LANG_LABEL[channelLang(ch)]} 채널이에요. 맞는지 확인해 주세요.
+                              </div>
+                            )}
 
                             {/* Existing target status badges when editing a saved project */}
                             {existingTarget && (
@@ -1427,6 +1581,28 @@ export default function HomePage() {
               </button>
             </div>
 
+            {/* Language filter pills */}
+            <div className="flex flex-wrap gap-2">
+              {([
+                { key: 'all' as const, label: `전체 언어 (${jobs.length})` },
+                { key: 'ko' as const, label: `KO (${langCounts.ko})` },
+                { key: 'en' as const, label: `EN (${langCounts.en})` },
+              ]).map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => setFilterLang(f.key)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-bold transition ${
+                    filterLang === f.key
+                      ? 'bg-[var(--fg)] text-[var(--bg)]'
+                      : 'bg-[var(--surface)] border border-[var(--border)] text-[var(--fg)]'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
             {/* Channel filter pills */}
             <div className="flex flex-wrap gap-2">
               <button
@@ -1473,7 +1649,12 @@ export default function HomePage() {
                       <div className="space-y-3">
                         {/* Top Row */}
                         <div className="flex items-center justify-between gap-2">
-                          <OverallStatusBadge status={job.overall_status} />
+                          <div className="flex items-center gap-1.5">
+                            <OverallStatusBadge status={job.overall_status} />
+                            <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-md bg-[#3182F6]/10 text-[#3182F6]">
+                              {LANG_LABEL[jobLang(job)]}
+                            </span>
+                          </div>
                           <div className="flex items-center gap-1.5 shrink-0">
                             <span className="text-[12px] text-[var(--muted)] tabular-nums">
                               {new Date(job.created_at).toLocaleString('ko-KR', {
@@ -1534,6 +1715,9 @@ export default function HomePage() {
                                     style={{ backgroundColor: ch?.color || '#3182F6' }}
                                   />
                                   <span className="font-semibold text-[var(--fg)]">{ch?.name || '채널'}</span>
+                                  {!t.yt_enabled && !t.tt_enabled && !t.ig_enabled && (
+                                    <span className="text-[var(--muted)]">발행 대기</span>
+                                  )}
                                   {t.yt_enabled && (
                                     <span className="text-[var(--muted)]">
                                       YT <StatusText status={t.yt_status} />
@@ -1624,7 +1808,7 @@ export default function HomePage() {
                   type="text"
                   value={newChannelName}
                   onChange={(e) => setNewChannelName(e.target.value)}
-                  placeholder="예: 브랜드 B 공식 채널"
+                  placeholder="예: 국문 채널 / English Channel"
                   className="flex-1 rounded-xl bg-[var(--surface)] border border-[var(--border)] px-3 py-2 text-xs font-medium focus:outline-none focus:border-[#3182F6]"
                 />
                 <button
@@ -1649,6 +1833,23 @@ export default function HomePage() {
                   />
                 ))}
               </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-[var(--muted)]">언어</span>
+                {(['ko', 'en'] as ProjectLang[]).map((l) => (
+                  <button
+                    key={l}
+                    type="button"
+                    onClick={() => setNewChannelLang(l)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                      newChannelLang === l
+                        ? 'bg-[#3182F6] text-white'
+                        : 'bg-[var(--surface)] border border-[var(--border)] text-[var(--muted)]'
+                    }`}
+                  >
+                    {LANG_LABEL[l]}
+                  </button>
+                ))}
+              </div>
             </form>
 
             {/* Channel List with Per-Platform Connections */}
@@ -1658,31 +1859,57 @@ export default function HomePage() {
                   key={ch.id}
                   className="rounded-2xl bg-[var(--bg)] border border-[var(--border)] p-4 space-y-3"
                 >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
                       <span
-                        className="w-3 h-3 rounded-full"
+                        className="w-3 h-3 rounded-full shrink-0"
                         style={{ backgroundColor: ch.color || '#3182F6' }}
                       />
-                      <span className="text-sm font-bold">{ch.name}</span>
+                      <span className="text-sm font-bold truncate">{ch.name}</span>
                       {ch.is_default && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted)] font-semibold">
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted)] font-semibold shrink-0">
                           기본
                         </span>
                       )}
-                    </div>
-                    {!ch.is_default && (
                       <button
                         type="button"
-                        onClick={() => handleDeleteChannel(ch.id)}
-                        className="text-xs font-semibold text-[#F04452]"
+                        onClick={() => handleRenameChannel(ch)}
+                        className="text-[11px] font-semibold text-[var(--muted)] hover:text-[#3182F6] shrink-0"
                       >
-                        채널 삭제
+                        이름 변경
                       </button>
-                    )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {/* Channel language */}
+                      <div className="inline-flex rounded-lg border border-[var(--border)] p-0.5">
+                        {(['ko', 'en'] as ProjectLang[]).map((l) => (
+                          <button
+                            key={l}
+                            type="button"
+                            onClick={() =>
+                              channelLang(ch) !== l && handleUpdateChannel(ch.id, { default_lang: l })
+                            }
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${
+                              channelLang(ch) === l
+                                ? 'bg-[#3182F6] text-white'
+                                : 'text-[var(--muted)] hover:text-[var(--fg)]'
+                            }`}
+                          >
+                            {LANG_LABEL[l]}
+                          </button>
+                        ))}
+                      </div>
+                      {!ch.is_default && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteChannel(ch.id)}
+                          className="text-xs font-semibold text-[#F04452]"
+                        >
+                          채널 삭제
+                        </button>
+                      )}
+                    </div>
                   </div>
-
-                  
 
                   <div className="divide-y divide-[var(--border)] text-xs">
                     {([

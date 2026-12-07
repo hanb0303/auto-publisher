@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
-import { createJob, listJobs } from '@/lib/store';
-import { CaptionsMap, PublishJob } from '@/lib/types';
+import { createJob, getChannel, getJob, listJobs, upsertPublishTarget } from '@/lib/store';
+import { CaptionsMap, LangKey, PublishJob } from '@/lib/types';
 
 export async function GET() {
   try {
@@ -37,11 +37,34 @@ export async function POST(req: NextRequest) {
     const rawKey = body.r2_object_key ?? body.r2ObjectKey;
     const r2ObjectKey = rawKey ? String(rawKey) : null;
     const fileSize = Number(body.file_size ?? body.fileSize ?? 0);
+
+    // Optional: pin the draft to a channel (and its language)
+    const rawChannelId = body.channel_id ?? body.channelId;
+    const channel =
+      typeof rawChannelId === 'string' && rawChannelId.trim()
+        ? await getChannel(rawChannelId.trim())
+        : null;
+    if (rawChannelId && !channel) {
+      return NextResponse.json({ error: '지정한 채널을 찾을 수 없어요.' }, { status: 400 });
+    }
+    const rawLang = body.lang;
+    const lang: LangKey =
+      rawLang === 'ko' || rawLang === 'en' || rawLang === 'zh'
+        ? rawLang
+        : channel?.default_lang || 'ko';
+
     const captions = (body.captions || {
       ko: { title: '', body: '' },
       zh: { title: '', body: '' },
       en: { title: '', body: '' },
     }) as CaptionsMap;
+    // Shorthand: { title, body } goes into the project's language slot
+    if (!body.captions && (typeof body.title === 'string' || typeof body.body === 'string')) {
+      captions[lang] = {
+        title: typeof body.title === 'string' ? body.title : '',
+        body: typeof body.body === 'string' ? body.body : '',
+      };
+    }
 
     const now = new Date().toISOString();
     const job: PublishJob = {
@@ -57,7 +80,7 @@ export async function POST(req: NextRequest) {
       tt_enabled: false,
       tt_status: 'skipped',
       ig_enabled: false,
-      ig_lang: 'ko',
+      ig_lang: lang,
       ig_schedule_at: null,
       ig_status: 'skipped',
       created_at: now,
@@ -65,7 +88,28 @@ export async function POST(req: NextRequest) {
     };
 
     const created = await createJob(job);
-    return NextResponse.json({ job: created }, { status: 201 });
+
+    if (channel) {
+      await upsertPublishTarget({
+        id: crypto.randomUUID(),
+        job_id: created.id,
+        channel_id: channel.id,
+        lang,
+        yt_enabled: false,
+        yt_status: 'skipped',
+        tt_enabled: false,
+        tt_status: 'skipped',
+        ig_enabled: false,
+        ig_lang: lang,
+        ig_schedule_at: null,
+        ig_status: 'skipped',
+        created_at: now,
+        updated_at: now,
+      });
+    }
+
+    const full = await getJob(created.id);
+    return NextResponse.json({ job: full || created }, { status: 201 });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : '프로젝트 생성에 실패했어요.' },
