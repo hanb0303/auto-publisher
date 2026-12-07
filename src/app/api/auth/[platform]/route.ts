@@ -36,7 +36,7 @@ export async function GET(
     );
     authUrl = oauth2.generateAuthUrl({
       access_type: 'offline',
-      prompt: 'consent',
+      prompt: 'select_account consent',
       scope: ['https://www.googleapis.com/auth/youtube.upload'],
       state,
     });
