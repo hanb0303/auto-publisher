@@ -3,7 +3,12 @@ import './globals.css';
 
 export const metadata: Metadata = {
   title: '자동 발행',
-  description: '유튜브·틱톡 비공개 업로드, 인스타그램 릴스 예약, 국·중·영 복붙 도구',
+  description: '국문 · 영문 숏폼 자동 발행 대기함 (유튜브 쇼츠 · 인스타그램 릴스)',
+  appleWebApp: {
+    capable: true,
+    title: '자동 발행',
+    statusBarStyle: 'default',
+  },
 };
 
 export default function RootLayout({
