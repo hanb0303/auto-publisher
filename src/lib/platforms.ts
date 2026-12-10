@@ -3,6 +3,7 @@ import { Readable } from 'stream';
 import { CaptionsMap, LangKey } from './types';
 import { getSocialAccount, saveSocialAccount } from './store';
 import { createDownloadPresignedUrl, getPublicMediaUrl, isR2Configured } from './r2';
+import { generateHindiYouTubeAssets, HindiYouTubeAssets } from './hindi';
 
 const YT_LANG_MAP: Record<LangKey, string> = {
   ko: 'ko',
@@ -59,7 +60,15 @@ export async function uploadToYouTubePrivate(params: {
   }
 
   const youtube = google.youtube({ version: 'v3', auth: oauth2Client });
-  const nodeStream = Readable.fromWeb(mediaRes.body as unknown as import('stream/web').ReadableStream);
+  const contentLength = Number(mediaRes.headers.get('content-length') || '0');
+  let videoBuffer: Buffer | null = null;
+  let nodeStream: Readable;
+  if (contentLength > 0 && contentLength <= 15 * 1024 * 1024) {
+    videoBuffer = Buffer.from(await mediaRes.arrayBuffer());
+    nodeStream = Readable.from(videoBuffer);
+  } else {
+    nodeStream = Readable.fromWeb(mediaRes.body as unknown as import('stream/web').ReadableStream);
+  }
 
   const primaryLang: LangKey = params.lang || 'ko';
   const primaryCap = params.captions[primaryLang];
@@ -76,6 +85,23 @@ export async function uploadToYouTubePrivate(params: {
         description: cap.body || '',
       };
     }
+  }
+
+  let hindiAssets: HindiYouTubeAssets | null = null;
+  try {
+    hindiAssets = await generateHindiYouTubeAssets({
+      title: primaryTitle,
+      body: primaryDesc,
+      videoBuffer,
+    });
+    if (hindiAssets) {
+      localizations['hi'] = {
+        title: hindiAssets.title,
+        description: hindiAssets.description,
+      };
+    }
+  } catch (err) {
+    console.warn('Hindi localization/SRT generation skipped:', err);
   }
 
   const res = await youtube.videos.insert({
@@ -102,6 +128,29 @@ export async function uploadToYouTubePrivate(params: {
   if (!res.data.id) {
     throw new Error('유튜브 업로드 응답에 videoId가 없어요.');
   }
+
+  if (hindiAssets?.srt) {
+    try {
+      await youtube.captions.insert({
+        part: ['snippet'],
+        requestBody: {
+          snippet: {
+            videoId: res.data.id,
+            language: 'hi',
+            name: 'Hindi',
+            isDraft: false,
+          },
+        },
+        media: {
+          mimeType: 'application/x-subrip',
+          body: Readable.from(Buffer.from(hindiAssets.srt, 'utf-8')),
+        },
+      });
+    } catch (err) {
+      console.warn('YouTube Hindi caption upload skipped (re-auth with youtube.force-ssl may be needed):', err);
+    }
+  }
+
   return { videoId: res.data.id };
 }
 

@@ -37,7 +37,10 @@ export async function GET(
     authUrl = oauth2.generateAuthUrl({
       access_type: 'offline',
       prompt: 'select_account consent',
-      scope: ['https://www.googleapis.com/auth/youtube.upload'],
+      scope: [
+        'https://www.googleapis.com/auth/youtube.upload',
+        'https://www.googleapis.com/auth/youtube.force-ssl',
+      ],
       state,
     });
   } else if (typedPlatform === 'tiktok') {
