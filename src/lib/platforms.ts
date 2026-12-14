@@ -197,10 +197,26 @@ export async function uploadToTikTokPrivate(params: {
   lang?: LangKey;
 }): Promise<{ publishId: string }> {
   const accessToken = await ensureFreshTikTokToken(params.channelId);
-  const publicUrl = getPublicMediaUrl(params.r2ObjectKey);
-  if (!publicUrl) {
-    throw new Error('틱톡 PULL_FROM_URL을 위해 R2_PUBLIC_BASE_URL 설정이 필요해요.');
+  if (!isR2Configured()) {
+    throw new Error('R2 스토리지 환경변수가 설정되지 않았어요.');
   }
+
+  const downloadUrl = await createDownloadPresignedUrl(params.r2ObjectKey);
+  const mediaRes = await fetch(downloadUrl);
+  if (!mediaRes.ok) {
+    throw new Error('R2에서 영상을 가져오지 못했어요.');
+  }
+  const videoBuffer = Buffer.from(await mediaRes.arrayBuffer());
+  const videoSize = videoBuffer.length;
+  if (videoSize === 0) {
+    throw new Error('영상 파일 크기가 0바이트예요.');
+  }
+
+  const MAX_SINGLE_CHUNK = 64 * 1024 * 1024;
+  const MULTI_CHUNK_SIZE = 10 * 1024 * 1024;
+  const totalChunkCount =
+    videoSize <= MAX_SINGLE_CHUNK ? 1 : Math.max(1, Math.floor(videoSize / MULTI_CHUNK_SIZE));
+  const chunkSize = totalChunkCount === 1 ? videoSize : MULTI_CHUNK_SIZE;
 
   const lang: LangKey = params.lang || 'ko';
   const cap = params.captions[lang];
@@ -224,17 +240,45 @@ export async function uploadToTikTokPrivate(params: {
         disable_stitch: false,
       },
       source_info: {
-        source: 'PULL_FROM_URL',
-        video_url: publicUrl,
+        source: 'FILE_UPLOAD',
+        video_size: videoSize,
+        chunk_size: chunkSize,
+        total_chunk_count: totalChunkCount,
       },
     }),
   });
 
   const json = await res.json();
-  if (!res.ok || json.error?.code !== 'ok') {
+  if (!res.ok || (json.error?.code && json.error.code !== 'ok')) {
     throw new Error(json.error?.message || '틱톡 업로드 요청에 실패했어요.');
   }
-  return { publishId: json.data?.publish_id || 'pending' };
+
+  const uploadUrl: string | undefined = json.data?.upload_url;
+  const publishId: string = json.data?.publish_id || 'pending';
+  if (!uploadUrl) {
+    throw new Error('틱톡 업로드 URL(upload_url)을 받지 못했어요.');
+  }
+
+  for (let i = 0; i < totalChunkCount; i++) {
+    const start = i * chunkSize;
+    const end = i === totalChunkCount - 1 ? videoSize : (i + 1) * chunkSize;
+    const chunk = videoBuffer.subarray(start, end);
+    const putRes = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'video/mp4',
+        'Content-Length': String(chunk.length),
+        'Content-Range': `bytes ${start}-${end - 1}/${videoSize}`,
+      },
+      body: chunk,
+    });
+    if (!putRes.ok && putRes.status !== 201 && putRes.status !== 206) {
+      const errText = await putRes.text().catch(() => '');
+      throw new Error(`틱톡 영상 전송 실패 (HTTP ${putRes.status}): ${errText.slice(0, 120)}`);
+    }
+  }
+
+  return { publishId };
 }
 
 export async function publishToInstagramReels(params: {
