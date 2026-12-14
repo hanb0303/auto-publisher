@@ -225,7 +225,7 @@ export async function uploadToTikTokPrivate(params: {
     .join('\n\n')
     .slice(0, 2200);
 
-  const res = await fetch('https://open.tiktokapis.com/v2/post/publish/video/init/', {
+  let res = await fetch('https://open.tiktokapis.com/v2/post/publish/video/init/', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -248,7 +248,33 @@ export async function uploadToTikTokPrivate(params: {
     }),
   });
 
-  const json = await res.json();
+  let json = await res.json();
+  const errCode = String(json.error?.code || '');
+  const errMsg = String(json.error?.message || '');
+  const isUnauditedRestriction =
+    errCode === 'unaudited_client_can_only_post_to_private_accounts' ||
+    errMsg.includes('content-sharing-guidelines');
+
+  if (isUnauditedRestriction) {
+    // Fallback: upload to TikTok Inbox/Drafts (works on public accounts without app audit)
+    res = await fetch('https://open.tiktokapis.com/v2/post/publish/inbox/video/init/', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+      },
+      body: JSON.stringify({
+        source_info: {
+          source: 'FILE_UPLOAD',
+          video_size: videoSize,
+          chunk_size: chunkSize,
+          total_chunk_count: totalChunkCount,
+        },
+      }),
+    });
+    json = await res.json();
+  }
+
   if (!res.ok || (json.error?.code && json.error.code !== 'ok')) {
     throw new Error(json.error?.message || '틱톡 업로드 요청에 실패했어요.');
   }
