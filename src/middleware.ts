@@ -1,12 +1,43 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-async function expectedSessionToken(password: string): Promise<string> {
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function verifySessionToken(token: string, password: string): Promise<boolean> {
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [expStr, sig] = parts;
+  const expUnix = Number(expStr);
+  if (!Number.isFinite(expUnix) || expUnix < Math.floor(Date.now() / 1000)) {
+    return false;
+  }
+
   const secret = process.env.TOKEN_ENCRYPTION_KEY || password;
-  const data = new TextEncoder().encode(`ap-session:${password}:${secret}`);
-  const hash = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(hash))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sigBuf = await crypto.subtle.sign(
+    'HMAC',
+    key,
+    new TextEncoder().encode(`ap-session:${password}:${expUnix}`)
+  );
+  const bytes = new Uint8Array(sigBuf);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  const expectedSig = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return constantTimeEqual(sig, expectedSig);
 }
 
 export async function middleware(req: NextRequest) {
@@ -32,8 +63,7 @@ export async function middleware(req: NextRequest) {
   }
 
   const cookie = req.cookies.get('ap_session')?.value || '';
-  const expected = await expectedSessionToken(appPassword);
-  if (cookie && cookie === expected) {
+  if (cookie && (await verifySessionToken(cookie, appPassword))) {
     return NextResponse.next();
   }
 

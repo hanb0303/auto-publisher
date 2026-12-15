@@ -11,6 +11,18 @@ const YT_LANG_MAP: Record<LangKey, string> = {
   en: 'en',
 };
 
+const inFlightRefresh = new Map<string, Promise<unknown>>();
+
+async function withRefreshLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const existing = inFlightRefresh.get(key) as Promise<T> | undefined;
+  if (existing) return existing;
+  const p = fn().finally(() => {
+    inFlightRefresh.delete(key);
+  });
+  inFlightRefresh.set(key, p);
+  return p;
+}
+
 async function getYouTubeClient(channelId?: string) {
   const acc = await getSocialAccount('youtube', channelId);
   if (!acc) {
@@ -29,18 +41,23 @@ async function getYouTubeClient(channelId?: string) {
   });
 
   if (acc.refreshToken && (!expiryMs || expiryMs < Date.now() + 120_000)) {
-    const { credentials } = await oauth2Client.refreshAccessToken();
+    const credentials = await withRefreshLock(`yt:${channelId || 'default'}`, async () => {
+      const { credentials: creds } = await oauth2Client.refreshAccessToken();
+      if (creds.access_token) {
+        await saveSocialAccount({
+          channelId,
+          platform: 'youtube',
+          accessToken: creds.access_token,
+          refreshToken: creds.refresh_token ?? acc.refreshToken,
+          expiresAt: creds.expiry_date
+            ? new Date(creds.expiry_date).toISOString()
+            : null,
+        });
+      }
+      return creds;
+    });
     if (credentials.access_token) {
       oauth2Client.setCredentials(credentials);
-      await saveSocialAccount({
-        channelId,
-        platform: 'youtube',
-        accessToken: credentials.access_token,
-        refreshToken: credentials.refresh_token ?? acc.refreshToken,
-        expiresAt: credentials.expiry_date
-          ? new Date(credentials.expiry_date).toISOString()
-          : null,
-      });
     }
   }
   return google.youtube({ version: 'v3', auth: oauth2Client });
@@ -48,7 +65,8 @@ async function getYouTubeClient(channelId?: string) {
 
 export async function fetchYouTubeVideoStats(
   channelId: string,
-  videoIds: string[]
+  videoIds: string[],
+  knownHindiCaptionIds?: Set<string>
 ): Promise<Record<string, YouTubeVideoStats>> {
   const uniqueIds = Array.from(new Set(videoIds.filter(Boolean)));
   if (uniqueIds.length === 0) return {};
@@ -75,10 +93,13 @@ export async function fetchYouTubeVideoStats(
     }
   }
 
-  // Check Hindi caption track presence (non-fatal if youtube.force-ssl hasn't been re-authed yet)
+  // Only check captions.list for videos not already confirmed (saves 50 quota units/video)
+  const toCheckCaptions = uniqueIds
+    .filter((vid) => out[vid] && !knownHindiCaptionIds?.has(vid))
+    .slice(0, 10);
+
   await Promise.allSettled(
-    uniqueIds.slice(0, 15).map(async (vid) => {
-      if (!out[vid]) return;
+    toCheckCaptions.map(async (vid) => {
       try {
         const capRes = await youtube.captions.list({
           part: ['snippet'],
@@ -208,6 +229,15 @@ export async function uploadToYouTubePrivate(params: {
   return { videoId: res.data.id };
 }
 
+async function safeJson(res: Response): Promise<Record<string, unknown>> {
+  const text = await res.text().catch(() => '');
+  try {
+    return text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
 async function ensureFreshTikTokToken(channelId?: string): Promise<string> {
   const acc = await getSocialAccount('tiktok', channelId);
   if (!acc) throw new Error('틱톡 계정이 연결되어 있지 않아요.');
@@ -219,29 +249,36 @@ async function ensureFreshTikTokToken(channelId?: string): Promise<string> {
   if (!acc.refreshToken) {
     throw new Error('틱톡 토큰이 만료되었어요. 다시 연결해 주세요.');
   }
-
-  const res = await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_key: process.env.TIKTOK_CLIENT_KEY!,
-      client_secret: process.env.TIKTOK_CLIENT_SECRET!,
-      grant_type: 'refresh_token',
-      refresh_token: acc.refreshToken,
-    }),
-  });
-  const json = await res.json();
-  if (!res.ok || !json.access_token) {
-    throw new Error('틱톡 토큰 갱신에 실패했어요. 다시 연결해 주세요.');
+  const clientKey = process.env.TIKTOK_CLIENT_KEY;
+  const clientSecret = process.env.TIKTOK_CLIENT_SECRET;
+  if (!clientKey || !clientSecret) {
+    throw new Error('TikTok OAuth 환경변수가 설정되지 않았어요.');
   }
-  await saveSocialAccount({
-    channelId,
-    platform: 'tiktok',
-    accessToken: json.access_token,
-    refreshToken: json.refresh_token || acc.refreshToken,
-    expiresAt: new Date(Date.now() + (json.expires_in || 86400) * 1000).toISOString(),
+
+  return withRefreshLock(`tt:${channelId || 'default'}`, async () => {
+    const res = await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_key: clientKey,
+        client_secret: clientSecret,
+        grant_type: 'refresh_token',
+        refresh_token: acc.refreshToken!,
+      }),
+    });
+    const json = await safeJson(res);
+    if (!res.ok || typeof json.access_token !== 'string') {
+      throw new Error('틱톡 토큰 갱신에 실패했어요. 다시 연결해 주세요.');
+    }
+    await saveSocialAccount({
+      channelId,
+      platform: 'tiktok',
+      accessToken: json.access_token,
+      refreshToken: (typeof json.refresh_token === 'string' ? json.refresh_token : acc.refreshToken),
+      expiresAt: new Date(Date.now() + (Number(json.expires_in) || 86400) * 1000).toISOString(),
+    });
+    return json.access_token;
   });
-  return json.access_token;
 }
 
 export async function uploadToTikTokPrivate(params: {
@@ -256,21 +293,31 @@ export async function uploadToTikTokPrivate(params: {
   }
 
   const downloadUrl = await createDownloadPresignedUrl(params.r2ObjectKey);
-  const mediaRes = await fetch(downloadUrl);
-  if (!mediaRes.ok) {
-    throw new Error('R2에서 영상을 가져오지 못했어요.');
+
+  // Probe total video size via Range 0-0 without loading full file into memory
+  const probeRes = await fetch(downloadUrl, {
+    headers: { Range: 'bytes=0-0' },
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!probeRes.ok && probeRes.status !== 206) {
+    throw new Error('R2에서 영상 정보를 가져오지 못했어요.');
   }
-  const videoBuffer = Buffer.from(await mediaRes.arrayBuffer());
-  const videoSize = videoBuffer.length;
-  if (videoSize === 0) {
-    throw new Error('영상 파일 크기가 0바이트예요.');
+  const contentRange = probeRes.headers.get('content-range') || '';
+  const totalMatch = contentRange.match(/\/(\d+)$/);
+  const videoSize = totalMatch
+    ? Number(totalMatch[1])
+    : Number(probeRes.headers.get('content-length') || '0');
+  await probeRes.body?.cancel().catch(() => {});
+
+  if (!videoSize || Number.isNaN(videoSize)) {
+    throw new Error('영상 파일 크기를 확인할 수 없어요.');
   }
 
-  const MAX_SINGLE_CHUNK = 64 * 1024 * 1024;
-  const MULTI_CHUNK_SIZE = 10 * 1024 * 1024;
+  // Stream in <= 10 MB chunks so serverless memory never spikes
+  const STREAM_CHUNK_SIZE = 10 * 1024 * 1024;
   const totalChunkCount =
-    videoSize <= MAX_SINGLE_CHUNK ? 1 : Math.max(1, Math.floor(videoSize / MULTI_CHUNK_SIZE));
-  const chunkSize = totalChunkCount === 1 ? videoSize : MULTI_CHUNK_SIZE;
+    videoSize <= STREAM_CHUNK_SIZE ? 1 : Math.floor(videoSize / STREAM_CHUNK_SIZE);
+  const chunkSize = totalChunkCount === 1 ? videoSize : STREAM_CHUNK_SIZE;
 
   const lang: LangKey = params.lang || 'ko';
   const cap = params.captions[lang];
@@ -302,15 +349,15 @@ export async function uploadToTikTokPrivate(params: {
     }),
   });
 
-  let json = await res.json();
-  const errCode = String(json.error?.code || '');
-  const errMsg = String(json.error?.message || '');
+  let json = await safeJson(res);
+  const errObj = (json.error as Record<string, unknown> | undefined) || {};
+  const errCode = String(errObj.code || '');
+  const errMsg = String(errObj.message || '');
   const isUnauditedRestriction =
     errCode === 'unaudited_client_can_only_post_to_private_accounts' ||
     errMsg.includes('content-sharing-guidelines');
 
   if (isUnauditedRestriction) {
-    // Fallback: upload to TikTok Inbox/Drafts (works on public accounts without app audit)
     res = await fetch('https://open.tiktokapis.com/v2/post/publish/inbox/video/init/', {
       method: 'POST',
       headers: {
@@ -326,15 +373,19 @@ export async function uploadToTikTokPrivate(params: {
         },
       }),
     });
-    json = await res.json();
+    json = await safeJson(res);
   }
 
-  if (!res.ok || (json.error?.code && json.error.code !== 'ok')) {
-    throw new Error(json.error?.message || '틱톡 업로드 요청에 실패했어요.');
+  const finalErr = (json.error as Record<string, unknown> | undefined) || {};
+  if (!res.ok || (finalErr.code && finalErr.code !== 'ok')) {
+    throw new Error(
+      typeof finalErr.message === 'string' ? finalErr.message : '틱톡 업로드 요청에 실패했어요.'
+    );
   }
 
-  const uploadUrl: string | undefined = json.data?.upload_url;
-  const publishId: string = json.data?.publish_id || 'pending';
+  const dataObj = (json.data as Record<string, unknown> | undefined) || {};
+  const uploadUrl = typeof dataObj.upload_url === 'string' ? dataObj.upload_url : undefined;
+  const publishId = typeof dataObj.publish_id === 'string' ? dataObj.publish_id : 'pending';
   if (!uploadUrl) {
     throw new Error('틱톡 업로드 URL(upload_url)을 받지 못했어요.');
   }
@@ -342,15 +393,22 @@ export async function uploadToTikTokPrivate(params: {
   for (let i = 0; i < totalChunkCount; i++) {
     const start = i * chunkSize;
     const end = i === totalChunkCount - 1 ? videoSize : (i + 1) * chunkSize;
-    const chunk = videoBuffer.subarray(start, end);
+    const rangeRes = await fetch(downloadUrl, {
+      headers: { Range: `bytes=${start}-${end - 1}` },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!rangeRes.ok && rangeRes.status !== 206) {
+      throw new Error(`R2 청크 읽기 실패 (HTTP ${rangeRes.status})`);
+    }
+    const chunkBuf = Buffer.from(await rangeRes.arrayBuffer());
     const putRes = await fetch(uploadUrl, {
       method: 'PUT',
       headers: {
         'Content-Type': 'video/mp4',
-        'Content-Length': String(chunk.length),
-        'Content-Range': `bytes ${start}-${end - 1}/${videoSize}`,
+        'Content-Length': String(chunkBuf.length),
+        'Content-Range': `bytes ${start}-${start + chunkBuf.length - 1}/${videoSize}`,
       },
-      body: chunk,
+      body: chunkBuf,
     });
     if (!putRes.ok && putRes.status !== 201 && putRes.status !== 206) {
       const errText = await putRes.text().catch(() => '');

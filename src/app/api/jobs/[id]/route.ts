@@ -1,11 +1,11 @@
 import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  countJobsByR2Key,
   deleteDraftTargets,
   deleteJob,
   getChannel,
   getJob,
-  listJobs,
   updateJob,
   upsertPublishTarget,
 } from '@/lib/store';
@@ -111,14 +111,15 @@ export async function DELETE(
   try {
     const { id } = await context.params;
     const job = await getJob(id);
+    await deleteJob(id);
     if (job?.r2_object_key) {
-      const allJobs = await listJobs(200);
-      const usedByOther = allJobs.some((j) => j.id !== id && j.r2_object_key === job.r2_object_key);
-      if (!usedByOther) {
-        await deleteR2Object(job.r2_object_key).catch(() => {});
+      const remaining = await countJobsByR2Key(job.r2_object_key);
+      if (remaining === 0) {
+        await deleteR2Object(job.r2_object_key).catch((err) => {
+          console.warn('R2 delete cleanup failed:', err);
+        });
       }
     }
-    await deleteJob(id);
     return NextResponse.json({ ok: true });
   } catch (err) {
     return NextResponse.json(

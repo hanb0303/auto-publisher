@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CaptionsMap,
   Channel,
@@ -109,26 +109,46 @@ function jobMatchesDestination(job: PublishJob, channelId: string, platform: Pla
   return scope === platform;
 }
 
-function getJobDestinationBadge(job: PublishJob, channels: Channel[]) {
+function getJobDestinations(job: PublishJob, channelMap: Map<string, Channel>) {
   const lang = jobLang(job);
   const scope = jobPlatformScope(job);
   const targets = job.targets || [];
-  let platform: Platform = scope === 'all' ? 'youtube' : scope;
-  let resolvedLang = lang;
-  if (targets.length > 0) {
-    const first = targets[0];
-    const ch = channels.find((c) => c.id === first.channel_id);
-    if (ch) resolvedLang = channelLang(ch);
-    if (scope === 'all') {
-      if (first.tt_enabled && !first.yt_enabled) platform = 'tiktok';
-      else if (first.ig_enabled && !first.yt_enabled && !first.tt_enabled) platform = 'instagram';
-      else platform = 'youtube';
+  const out: Array<{
+    key: string;
+    label: string;
+    dotColor: string;
+    badgeCls: string;
+    borderCls: string;
+  }> = [];
+  const seen = new Set<string>();
+
+  const pushDest = (l: ProjectLang, p: Platform) => {
+    const key = `${l}:${p}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({
+      key,
+      label: destinationLabel(l, p),
+      ...destinationStyle(l, p),
+    });
+  };
+
+  for (const t of targets) {
+    const ch = channelMap.get(t.channel_id);
+    const resolvedLang: ProjectLang = ch ? channelLang(ch) : t.lang === 'en' ? 'en' : lang;
+    if (!t.yt_enabled && !t.tt_enabled && !t.ig_enabled) {
+      pushDest(resolvedLang, scope === 'all' ? 'youtube' : scope);
+    } else {
+      if (t.yt_enabled) pushDest(resolvedLang, 'youtube');
+      if (t.tt_enabled) pushDest(resolvedLang, 'tiktok');
+      if (t.ig_enabled) pushDest(resolvedLang, 'instagram');
     }
   }
-  return {
-    label: destinationLabel(resolvedLang, platform),
-    ...destinationStyle(resolvedLang, platform),
-  };
+
+  if (out.length === 0) {
+    pushDest(lang, scope === 'all' ? 'youtube' : scope);
+  }
+  return out;
 }
 
 function jobPlatformScope(job: PublishJob): PlatformScope {
@@ -237,6 +257,7 @@ export default function HomePage() {
   const [filterStatus, setFilterStatus] = useState<'all' | 'draft' | 'active' | 'completed' | 'failed'>('all');
   const [projectLang, setProjectLang] = useState<ProjectLang>('ko');
   const [projectPlatform, setProjectPlatform] = useState<PlatformScope>('all');
+  const [showAdvancedScope, setShowAdvancedScope] = useState(false);
   const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
   const [isSyncingStats, setIsSyncingStats] = useState(false);
   const [selectedJobIds, setSelectedJobIds] = useState<string[]>([]);
@@ -329,12 +350,15 @@ export default function HomePage() {
   useEffect(() => {
     if (!draftLoadedRef.current || activeJobId !== null) return;
     if (!projectName && !captionTitle && !captionBody) return;
-    try {
-      const payload: LocalDraftV2 = { projectName, projectLang, captionTitle, captionBody, channelConfigs };
-      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // ignore storage quota errors
-    }
+    const timer = setTimeout(() => {
+      try {
+        const payload: LocalDraftV2 = { projectName, projectLang, captionTitle, captionBody, channelConfigs };
+        localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
+      } catch {
+        // ignore storage quota errors
+      }
+    }, 400);
+    return () => clearTimeout(timer);
   }, [activeJobId, projectName, projectLang, captionTitle, captionBody, channelConfigs]);
 
   useEffect(() => {
@@ -399,7 +423,7 @@ export default function HomePage() {
         const next: Record<string, ChannelConfig> = { ...prev };
         fetchedChannels.forEach((ch, idx) => {
           if (!next[ch.id]) {
-            next[ch.id] = { ...defaultConfigForChannel(ch, idx), enabled: channelLang(ch) === 'ko' };
+            next[ch.id] = { ...defaultConfigForChannel(ch, idx), enabled: channelLang(ch) === projectLang };
           }
         });
         return next;
@@ -934,23 +958,27 @@ export default function HomePage() {
     let okCount = 0;
     let failCount = 0;
     try {
-      for (const id of selectedJobIds) {
-        const job = jobs.find((j) => j.id === id);
-        if (!job) continue;
+      const selectedJobs = selectedJobIds
+        .map((id) => jobs.find((j) => j.id === id))
+        .filter((j): j is PublishJob => Boolean(j));
+
+      const publishOne = async (job: PublishJob) => {
         const scope = jobPlatformScope(job);
         const lang = jobLang(job);
         const existingTargets = job.targets || [];
-        const targetsPayload =
+        const targetsPayload = (
           existingTargets.length > 0
             ? existingTargets.map((t) => {
                 const isDraft = !t.yt_enabled && !t.tt_enabled && !t.ig_enabled;
+                const igScheduleAt = t.ig_schedule_at || null;
+                const igEnabled = isDraft ? scope === 'instagram' : t.ig_enabled;
                 return {
                   channelId: t.channel_id,
                   ytEnabled: isDraft ? scope === 'youtube' || scope === 'all' : t.yt_enabled,
                   ttEnabled: isDraft ? scope === 'tiktok' : t.tt_enabled,
-                  igEnabled: isDraft ? scope === 'instagram' : t.ig_enabled,
+                  igEnabled: igEnabled && Boolean(igScheduleAt),
                   lang: t.lang || lang,
-                  igScheduleAt: t.ig_schedule_at || null,
+                  igScheduleAt,
                 };
               })
             : channels
@@ -959,10 +987,15 @@ export default function HomePage() {
                   channelId: c.id,
                   ytEnabled: scope === 'youtube' || scope === 'all',
                   ttEnabled: scope === 'tiktok',
-                  igEnabled: scope === 'instagram',
+                  igEnabled: false,
                   lang,
                   igScheduleAt: null,
-                }));
+                }))
+        ).filter((t) => t.ytEnabled || t.ttEnabled || t.igEnabled);
+
+        if (targetsPayload.length === 0) {
+          throw new Error('발행 가능한 대상이 없어요');
+        }
 
         const res = await fetch('/api/publish', {
           method: 'POST',
@@ -973,9 +1006,19 @@ export default function HomePage() {
             targets: targetsPayload,
           }),
         });
-        if (res.ok) okCount++;
-        else failCount++;
+        if (!res.ok) throw new Error('publish failed');
+      };
+
+      const CONCURRENCY = 3;
+      for (let i = 0; i < selectedJobs.length; i += CONCURRENCY) {
+        const batch = selectedJobs.slice(i, i + CONCURRENCY);
+        const results = await Promise.allSettled(batch.map((job) => publishOne(job)));
+        for (const r of results) {
+          if (r.status === 'fulfilled') okCount++;
+          else failCount++;
+        }
       }
+
       setSelectedJobIds([]);
       await refreshJobs();
       showToast(
@@ -1113,40 +1156,64 @@ export default function HomePage() {
   }
 
   const activeJobObj = activeJobId ? jobs.find((j) => j.id === activeJobId) || latestJob : null;
-  const channelMap = new Map(channels.map((c) => [c.id, c]));
-  const connectedDestinations = buildConnectedDestinations(channels);
-  const filteredJobs = jobs
-    .filter((j) => {
-      if (filterDestKey === 'all') return true;
-      const [cid, plat] = filterDestKey.split(':');
-      return jobMatchesDestination(j, cid, plat as Platform);
-    })
-    .filter((j) => {
-      if (filterStatus === 'all') return true;
-      if (filterStatus === 'failed') {
-        return j.overall_status === 'failed' || j.overall_status === 'partial';
-      }
-      return (j.overall_status || 'draft') === filterStatus;
-    });
-  const statusCounts = {
-    draft: jobs.filter((j) => (j.overall_status || 'draft') === 'draft').length,
-    active: jobs.filter((j) => j.overall_status === 'active').length,
-    completed: jobs.filter((j) => j.overall_status === 'completed').length,
-    failed: jobs.filter(
-      (j) => j.overall_status === 'failed' || j.overall_status === 'partial'
-    ).length,
-  };
-  const ytTotals = jobs.reduce(
-    (acc, j) => {
-      if (!j.yt_stats) return acc;
-      for (const st of Object.values(j.yt_stats)) {
-        acc.views += st.views || 0;
-        acc.likes += st.likes || 0;
-        acc.syncedCount += 1;
-      }
-      return acc;
-    },
-    { views: 0, likes: 0, syncedCount: 0 }
+  const channelMap = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
+  const connectedDestinations = useMemo(() => buildConnectedDestinations(channels), [channels]);
+  const filteredJobs = useMemo(
+    () =>
+      jobs
+        .filter((j) => {
+          if (filterDestKey === 'all') return true;
+          const [cid, plat] = filterDestKey.split(':');
+          return jobMatchesDestination(j, cid, plat as Platform);
+        })
+        .filter((j) => {
+          if (filterStatus === 'all') return true;
+          if (filterStatus === 'failed') {
+            return j.overall_status === 'failed' || j.overall_status === 'partial';
+          }
+          return (j.overall_status || 'draft') === filterStatus;
+        }),
+    [jobs, filterDestKey, filterStatus]
+  );
+  const statusCounts = useMemo(() => {
+    let draft = 0;
+    let active = 0;
+    let completed = 0;
+    let failed = 0;
+    for (const j of jobs) {
+      const st = j.overall_status || 'draft';
+      if (st === 'draft') draft++;
+      else if (st === 'active') active++;
+      else if (st === 'completed') completed++;
+      else if (st === 'failed' || st === 'partial') failed++;
+    }
+    return { draft, active, completed, failed };
+  }, [jobs]);
+  const destCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const dest of connectedDestinations) {
+      counts.set(
+        dest.key,
+        jobs.filter((j) => jobMatchesDestination(j, dest.channelId, dest.platform)).length
+      );
+    }
+    return counts;
+  }, [jobs, connectedDestinations]);
+  const ytTotals = useMemo(
+    () =>
+      jobs.reduce(
+        (acc, j) => {
+          if (!j.yt_stats) return acc;
+          for (const st of Object.values(j.yt_stats)) {
+            acc.views += st.views || 0;
+            acc.likes += st.likes || 0;
+            acc.syncedCount += 1;
+          }
+          return acc;
+        },
+        { views: 0, likes: 0, syncedCount: 0 }
+      ),
+    [jobs]
   );
 
   return (
@@ -1233,97 +1300,128 @@ export default function HomePage() {
                 {/* Project Title & Draft Save Bar */}
                 <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3">
                   {connectedDestinations.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-[var(--border)]">
-                      <span className="text-[11px] font-semibold text-[var(--muted)] mr-1">빠른 선택</span>
-                      {connectedDestinations.map((dest) => {
-                        const active =
-                          projectLang === dest.lang &&
-                          projectPlatform === dest.platform &&
-                          Boolean(channelConfigs[dest.channelId]?.enabled);
-                        return (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-semibold text-[var(--muted)] mr-1">빠른 선택</span>
+                        {connectedDestinations.map((dest) => {
+                          const active =
+                            projectLang === dest.lang &&
+                            projectPlatform === dest.platform &&
+                            Boolean(channelConfigs[dest.channelId]?.enabled);
+                          return (
+                            <button
+                              key={dest.key}
+                              type="button"
+                              onClick={() => handleSelectDestinationPreset(dest)}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                                active
+                                  ? 'bg-[#3182F6] text-white shadow-sm'
+                                  : 'bg-[var(--bg)] border border-[var(--border)] text-[var(--fg)] hover:border-black/20 dark:hover:border-white/20'
+                              }`}
+                            >
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: active ? '#FFFFFF' : dest.dotColor }}
+                              />
+                              {dest.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {projectPlatform !== 'all' && (
                           <button
-                            key={dest.key}
                             type="button"
-                            onClick={() => handleSelectDestinationPreset(dest)}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition ${
-                              active
-                                ? 'bg-[#3182F6] text-white shadow-sm'
-                                : 'bg-[var(--bg)] border border-[var(--border)] text-[var(--fg)] hover:border-black/20 dark:hover:border-white/20'
-                            }`}
+                            onClick={() => setShowAdvancedScope((v) => !v)}
+                            className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold text-[var(--muted)] hover:text-[var(--fg)] hover:bg-[var(--bg)] transition"
                           >
-                            <span
-                              className="w-2 h-2 rounded-full shrink-0"
-                              style={{ backgroundColor: active ? '#FFFFFF' : dest.dotColor }}
-                            />
-                            {dest.label}
+                            {showAdvancedScope ? '세부 설정 접기' : '세부 설정'}
                           </button>
-                        );
-                      })}
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleSaveDraft}
+                          disabled={isSavingDraft}
+                          className="px-3.5 py-1.5 rounded-xl bg-[var(--secondary)] text-xs font-semibold hover:opacity-85 transition shrink-0 disabled:opacity-50"
+                        >
+                          {isSavingDraft ? '저장 중...' : activeJobId ? '초안 업데이트' : '초안 저장'}
+                        </button>
+                      </div>
                     </div>
                   )}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      {/* Project language (KO / EN) */}
-                      <div
-                        role="radiogroup"
-                        aria-label="영상 언어"
-                        className="inline-flex shrink-0 rounded-xl bg-[var(--bg)] border border-[var(--border)] p-0.5"
-                      >
-                        {(['ko', 'en'] as ProjectLang[]).map((l) => (
-                          <button
-                            key={l}
-                            type="button"
-                            role="radio"
-                            aria-checked={projectLang === l}
-                            onClick={() => handleChangeProjectLang(l)}
-                            className={`px-3 py-1.5 rounded-[10px] text-xs font-bold transition ${
-                              projectLang === l
-                                ? 'bg-[#3182F6] text-white'
-                                : 'text-[var(--muted)] hover:text-[var(--fg)]'
-                            }`}
-                          >
-                            {LANG_LABEL[l]}
-                          </button>
-                        ))}
+                  {(connectedDestinations.length === 0 || projectPlatform === 'all' || showAdvancedScope) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {/* Project language (KO / EN) */}
+                        <div
+                          role="radiogroup"
+                          aria-label="영상 언어"
+                          className="inline-flex shrink-0 rounded-xl bg-[var(--bg)] border border-[var(--border)] p-0.5"
+                        >
+                          {(['ko', 'en'] as ProjectLang[]).map((l) => (
+                            <button
+                              key={l}
+                              type="button"
+                              role="radio"
+                              aria-checked={projectLang === l}
+                              onClick={() => handleChangeProjectLang(l)}
+                              className={`px-3 py-1.5 rounded-[10px] text-xs font-bold transition ${
+                                projectLang === l
+                                  ? 'bg-[#3182F6] text-white'
+                                  : 'text-[var(--muted)] hover:text-[var(--fg)]'
+                              }`}
+                            >
+                              {LANG_LABEL[l]}
+                            </button>
+                          ))}
+                        </div>
+                        {/* Project platform scope (All / YouTube / TikTok / Instagram) */}
+                        <div
+                          role="radiogroup"
+                          aria-label="프로젝트 플랫폼"
+                          className="inline-flex shrink-0 rounded-xl bg-[var(--bg)] border border-[var(--border)] p-0.5"
+                        >
+                          {(['all', 'youtube', 'tiktok', 'instagram'] as PlatformScope[]).map((sc) => (
+                            <button
+                              key={sc}
+                              type="button"
+                              role="radio"
+                              aria-checked={projectPlatform === sc}
+                              onClick={() => handleChangePlatformScope(sc)}
+                              className={`px-2.5 py-1.5 rounded-[10px] text-xs font-semibold transition ${
+                                projectPlatform === sc
+                                  ? 'bg-[var(--fg)] text-[var(--bg)]'
+                                  : 'text-[var(--muted)] hover:text-[var(--fg)]'
+                              }`}
+                            >
+                              {PLATFORM_SCOPE_LABEL[sc]}
+                            </button>
+                          ))}
+                        </div>
                       </div>
-                      {/* Project platform scope (All / YouTube / TikTok / Instagram) */}
-                      <div
-                        role="radiogroup"
-                        aria-label="프로젝트 플랫폼"
-                        className="inline-flex shrink-0 rounded-xl bg-[var(--bg)] border border-[var(--border)] p-0.5"
-                      >
-                        {(['all', 'youtube', 'tiktok', 'instagram'] as PlatformScope[]).map((sc) => (
-                          <button
-                            key={sc}
-                            type="button"
-                            role="radio"
-                            aria-checked={projectPlatform === sc}
-                            onClick={() => handleChangePlatformScope(sc)}
-                            className={`px-2.5 py-1.5 rounded-[10px] text-xs font-semibold transition ${
-                              projectPlatform === sc
-                                ? 'bg-[var(--fg)] text-[var(--bg)]'
-                                : 'text-[var(--muted)] hover:text-[var(--fg)]'
-                            }`}
-                          >
-                            {PLATFORM_SCOPE_LABEL[sc]}
-                          </button>
-                        ))}
-                      </div>
+                      {connectedDestinations.length === 0 && (
+                        <button
+                          type="button"
+                          onClick={handleSaveDraft}
+                          disabled={isSavingDraft}
+                          className="px-4 py-2 rounded-xl bg-[var(--secondary)] text-xs font-semibold hover:opacity-85 transition shrink-0 disabled:opacity-50"
+                        >
+                          {isSavingDraft ? '저장 중...' : activeJobId ? '초안 업데이트' : '초안 저장'}
+                        </button>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleSaveDraft}
-                      disabled={isSavingDraft}
-                      className="px-4 py-2 rounded-xl bg-[var(--secondary)] text-xs font-semibold hover:opacity-85 transition shrink-0 disabled:opacity-50"
-                    >
-                      {isSavingDraft ? '저장 중...' : activeJobId ? '초안 업데이트' : '초안 저장'}
-                    </button>
-                  </div>
+                  )}
                   <input
                     type="text"
                     value={projectName}
                     onChange={(e) => setProjectName(e.target.value)}
-                    placeholder="프로젝트 이름 (예: [YT] 99육회본가)"
+                    placeholder={
+                      projectPlatform === 'tiktok'
+                        ? '프로젝트 이름 (예: [TT] 99육회본가)'
+                        : projectPlatform === 'instagram'
+                          ? '프로젝트 이름 (예: [IG] 99육회본가)'
+                          : '프로젝트 이름 (예: [YT] 99육회본가)'
+                    }
                     className="w-full rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:border-[#3182F6]"
                   />
                 </div>
@@ -1483,10 +1581,7 @@ export default function HomePage() {
                       ref={bodyTextareaRef}
                       rows={4}
                       value={captionBody}
-                      onChange={(e) => {
-                        setCaptionBody(e.target.value);
-                        autoGrow();
-                      }}
+                      onChange={(e) => setCaptionBody(e.target.value)}
                       placeholder="본문 및 해시태그 입력"
                       className="w-full rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 text-sm leading-relaxed resize-none overflow-hidden focus:outline-none focus:border-[#3182F6]"
                     />
@@ -1795,10 +1890,14 @@ export default function HomePage() {
                       <span className="text-[var(--muted)]">발행 플랫폼</span>
                       <span className="font-bold">{selectedPlatformsCount}개</span>
                     </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[var(--muted)]">인스타그램 예약</span>
-                      <span className="font-bold">{igScheduledCount}건</span>
-                    </div>
+                    {(projectPlatform === 'instagram' ||
+                      igScheduledCount > 0 ||
+                      enabledChannelEntries.some((entry) => entry.config.igEnabled)) && (
+                      <div className="flex items-center justify-between">
+                        <span className="text-[var(--muted)]">인스타그램 예약</span>
+                        <span className="font-bold">{igScheduledCount}건</span>
+                      </div>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -2035,7 +2134,6 @@ export default function HomePage() {
               {/* Row 1: Compact Status Chips */}
               <div className="flex flex-wrap items-center gap-1.5">
                 {([
-                  { key: 'all' as const, label: '전체', count: jobs.length, dot: 'bg-[var(--muted)]' },
                   { key: 'draft' as const, label: '발행 대기', count: statusCounts.draft, dot: 'bg-[#8B95A1]' },
                   { key: 'active' as const, label: '진행·예약', count: statusCounts.active, dot: 'bg-[#3182F6]' },
                   { key: 'completed' as const, label: '완료', count: statusCounts.completed, dot: 'bg-[#00B493]' },
@@ -2044,7 +2142,7 @@ export default function HomePage() {
                   <button
                     key={s.key}
                     type="button"
-                    onClick={() => setFilterStatus(s.key)}
+                    onClick={() => setFilterStatus(filterStatus === s.key ? 'all' : s.key)}
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition ${
                       filterStatus === s.key
                         ? 'bg-[var(--fg)] text-[var(--bg)]'
@@ -2084,9 +2182,7 @@ export default function HomePage() {
                   전체 <span className="tabular-nums opacity-75">{jobs.length}</span>
                 </button>
                 {connectedDestinations.map((dest) => {
-                  const count = jobs.filter((j) =>
-                    jobMatchesDestination(j, dest.channelId, dest.platform)
-                  ).length;
+                  const count = destCounts.get(dest.key) || 0;
                   const active = filterDestKey === dest.key;
                   return (
                     <button
@@ -2119,17 +2215,23 @@ export default function HomePage() {
               <>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {filteredJobs.slice(0, 6).map((job) => {
-                  const destBadge = getJobDestinationBadge(job, channels);
+                  const destBadges = getJobDestinations(job, channelMap);
+                  const primaryDest = destBadges[0];
                   const isCompleted = job.overall_status === 'completed';
                   const canRetry =
                     job.overall_status === 'failed' || job.overall_status === 'partial';
+                  const targets = job.targets || [];
+                  const hasTargetError = targets.some(
+                    (t) => Boolean(t.yt_error || t.tt_error || t.ig_error)
+                  );
+                  const showTargetChips = targets.length > 1 || hasTargetError;
                   return (
                   <div
                     key={job.id}
                     className={`rounded-[22px] border p-5 flex flex-col justify-between h-full gap-4 transition ${
                       isCompleted
                         ? 'bg-[#E5E8EB]/75 dark:bg-white/[0.03] border-black/[0.05] dark:border-white/[0.06] opacity-70 grayscale-[50%] hover:opacity-90'
-                        : `bg-[var(--surface)] border-black/[0.06] dark:border-white/[0.08] shadow-[0_2px_12px_rgba(0,0,0,0.03)] ${destBadge.borderCls}`
+                        : `bg-[var(--surface)] border-black/[0.06] dark:border-white/[0.08] shadow-[0_2px_12px_rgba(0,0,0,0.03)] ${primaryDest.borderCls}`
                     }`}>
                       <div className="space-y-3">
                         {/* Top Row */}
@@ -2145,10 +2247,15 @@ export default function HomePage() {
                               />
                             )}
                             <OverallStatusBadge status={job.overall_status} />
-                            <span className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md ${destBadge.badgeCls}`}>
-                              <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: destBadge.dotColor }} />
-                              {destBadge.label}
-                            </span>
+                            {destBadges.map((b) => (
+                              <span
+                                key={b.key}
+                                className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md ${b.badgeCls}`}
+                              >
+                                <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: b.dotColor }} />
+                                {b.label}
+                              </span>
+                            ))}
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
                             <span className="text-[12px] text-[var(--muted)] tabular-nums">
@@ -2195,10 +2302,10 @@ export default function HomePage() {
                           </div>
                         </div>
 
-                        {/* Per-channel target summary badges */}
-                      {(job.targets || []).length > 0 && (
+                        {/* Per-channel target summary badges (only when multiple targets or errors) */}
+                      {showTargetChips && (
                         <div className="flex flex-wrap gap-1.5 mt-3">
-                            {(job.targets || []).map((t) => {
+                            {targets.map((t) => {
                               const ch = channelMap.get(t.channel_id);
                               return (
                                 <div
@@ -2226,8 +2333,8 @@ export default function HomePage() {
                                   {t.ig_enabled && (
                                     <span className="text-[var(--muted)]">
                                       IG <StatusText status={t.ig_status} />
-                                  </span>
-                                )}
+                                    </span>
+                                  )}
                               </div>
                             );
                           })}
@@ -2317,29 +2424,32 @@ export default function HomePage() {
                       이전 프로젝트 ({filteredJobs.length - 6}건)
                     </h2>
                   </div>
+                  {(() => {
+                    const tableJobs = filteredJobs.slice(6);
+                    const hasPendingTableRows = tableJobs.some((j) => j.overall_status !== 'completed');
+                    return (
                   <div className="rounded-[20px] bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
                     <div className="overflow-x-auto">
                       <table className="w-full text-left border-collapse text-xs">
                         <thead>
                           <tr className="border-b border-[var(--border)] text-[11px] font-semibold text-[var(--muted)] bg-black/[0.02] dark:bg-white/[0.02]">
-                            <th className="py-2.5 pl-4 pr-2 w-8"></th>
-                            <th className="py-2.5 px-2 whitespace-nowrap">상태</th>
-                            <th className="py-2.5 px-2">프로젝트</th>
-                            <th className="py-2.5 px-2 whitespace-nowrap hidden md:table-cell">채널 · 결과</th>
-                            <th className="py-2.5 px-2 whitespace-nowrap hidden lg:table-cell">통계</th>
+                            {hasPendingTableRows && <th className="py-2.5 pl-3 pr-1 w-7"></th>}
+                            <th className={`py-2.5 ${hasPendingTableRows ? 'px-1.5' : 'pl-3 sm:pl-4 pr-1.5'} whitespace-nowrap`}>상태</th>
+                            <th className="py-2.5 px-1.5 sm:px-2">프로젝트</th>
+                            <th className="py-2.5 px-2 whitespace-nowrap hidden lg:table-cell">통계 · 자막</th>
                             <th className="py-2.5 px-2 whitespace-nowrap hidden sm:table-cell">일시</th>
-                            <th className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">작업</th>
+                            <th className="py-2.5 pl-1.5 pr-3 sm:pr-4 text-right whitespace-nowrap">작업</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[var(--border)]">
-                          {filteredJobs.slice(6).map((job) => {
-                            const destBadge = getJobDestinationBadge(job, channels);
+                          {tableJobs.map((job) => {
+                            const destBadges = getJobDestinations(job, channelMap);
                             const isCompleted = job.overall_status === 'completed';
                             const canRetry =
                               job.overall_status === 'failed' || job.overall_status === 'partial';
-                            const firstStat = (job.targets || [])
-                              .filter((t) => t.yt_video_id && job.yt_stats?.[t.yt_video_id])
-                              .map((t) => job.yt_stats![t.yt_video_id!])[0];
+                            const ytTarget = (job.targets || []).find((t) => t.yt_video_id);
+                            const ytVideoId = ytTarget?.yt_video_id || job.yt_video_id;
+                            const firstStat = ytVideoId ? job.yt_stats?.[ytVideoId] : undefined;
                             return (
                               <tr
                                 key={job.id}
@@ -2347,27 +2457,34 @@ export default function HomePage() {
                                   isCompleted ? 'opacity-65 bg-black/[0.015] dark:bg-white/[0.015]' : ''
                                 }`}
                               >
-                                <td className="py-2.5 pl-4 pr-2">
-                                  {!isCompleted && (
-                                    <input
-                                      type="checkbox"
-                                      aria-label="일괄 발행 선택"
-                                      checked={selectedJobIds.includes(job.id)}
-                                      onChange={() => toggleSelectJob(job.id)}
-                                      className="w-3.5 h-3.5 rounded accent-[#3182F6] cursor-pointer align-middle"
-                                    />
-                                  )}
-                                </td>
-                                <td className="py-2.5 px-2 whitespace-nowrap">
-                                  <div className="inline-flex items-center gap-1.5">
+                                {hasPendingTableRows && (
+                                  <td className="py-2.5 pl-3 pr-1">
+                                    {!isCompleted && (
+                                      <input
+                                        type="checkbox"
+                                        aria-label="일괄 발행 선택"
+                                        checked={selectedJobIds.includes(job.id)}
+                                        onChange={() => toggleSelectJob(job.id)}
+                                        className="w-3.5 h-3.5 rounded accent-[#3182F6] cursor-pointer align-middle"
+                                      />
+                                    )}
+                                  </td>
+                                )}
+                                <td className={`py-2.5 ${hasPendingTableRows ? 'px-1.5' : 'pl-3 sm:pl-4 pr-1.5'} whitespace-nowrap`}>
+                                  <div className="inline-flex flex-wrap items-center gap-1">
                                     <OverallStatusBadge status={job.overall_status} />
-                                    <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded ${destBadge.badgeCls}`}>
-                                      <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: destBadge.dotColor }} />
-                                      {destBadge.label}
-                                    </span>
+                                    {destBadges.map((b) => (
+                                      <span
+                                        key={b.key}
+                                        className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded ${b.badgeCls}`}
+                                      >
+                                        <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: b.dotColor }} />
+                                        {b.label}
+                                      </span>
+                                    ))}
                                   </div>
                                 </td>
-                                <td className="py-2.5 px-2 max-w-[260px]">
+                                <td className="py-2.5 px-1.5 sm:px-2 max-w-[130px] sm:max-w-[260px]">
                                   <button
                                     type="button"
                                     onClick={() => openProject(job)}
@@ -2380,50 +2497,32 @@ export default function HomePage() {
                                       job.video_filename}
                                   </button>
                                 </td>
-                                <td className="py-2.5 px-2 whitespace-nowrap hidden md:table-cell">
-                                  <div className="flex items-center gap-1.5">
-                                    {(job.targets || []).map((t) => {
-                                      const ch = channelMap.get(t.channel_id);
-                                      return (
-                                        <span
-                                          key={t.id}
-                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-black/[0.04] dark:bg-white/[0.06] text-[11px]"
-                                        >
-                                          <span
-                                            className="w-1.5 h-1.5 rounded-full"
-                                            style={{ backgroundColor: ch?.color || '#3182F6' }}
-                                          />
-                                          <span className="font-medium">{ch?.name || '채널'}</span>
-                                          {!t.yt_enabled && !t.tt_enabled && !t.ig_enabled && (
-                                            <span className="text-[var(--muted)]">대기</span>
-                                          )}
-                                          {t.yt_enabled && (
-                                            <span className="text-[var(--muted)]">
-                                              YT <StatusText status={t.yt_status} />
-                                            </span>
-                                          )}
-                                          {t.tt_enabled && (
-                                            <span className="text-[var(--muted)]">
-                                              TT <StatusText status={t.tt_status} />
-                                            </span>
-                                          )}
-                                        </span>
-                                      );
-                                    })}
-                                  </div>
-                                </td>
                                 <td className="py-2.5 px-2 whitespace-nowrap hidden lg:table-cell text-[11px] text-[var(--muted)] tabular-nums">
-                                  {firstStat ? (
-                                    <div className="inline-flex items-center gap-2">
-                                      <span>👁 {firstStat.views.toLocaleString()}</span>
-                                      <span>♥ {firstStat.likes.toLocaleString()}</span>
-                                      {firstStat.hasHindiCaption === true && (
-                                        <span className="text-[#00B493] font-semibold">HI✓</span>
-                                      )}
-                                    </div>
-                                  ) : (
-                                    '—'
-                                  )}
+                                  <div className="inline-flex items-center gap-2">
+                                    {firstStat ? (
+                                      <>
+                                        <span>👁 {firstStat.views.toLocaleString()}</span>
+                                        <span>♥ {firstStat.likes.toLocaleString()}</span>
+                                        {firstStat.hasHindiCaption === true ? (
+                                          <span className="text-[#00B493] font-semibold">힌디어 자막 ✓</span>
+                                        ) : firstStat.hasHindiCaption === false ? (
+                                          <span className="text-[var(--muted)]">힌디어 자막 없음</span>
+                                        ) : null}
+                                      </>
+                                    ) : (
+                                      <span>—</span>
+                                    )}
+                                    {ytVideoId && (
+                                      <a
+                                        href={`https://studio.youtube.com/video/${ytVideoId}/translations`}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="text-[#3182F6] font-semibold hover:underline"
+                                      >
+                                        Studio ↗
+                                      </a>
+                                    )}
+                                  </div>
                                 </td>
                                 <td className="py-2.5 px-2 whitespace-nowrap hidden sm:table-cell text-[11px] text-[var(--muted)] tabular-nums">
                                   {new Date(job.created_at).toLocaleString('ko-KR', {
@@ -2433,12 +2532,12 @@ export default function HomePage() {
                                     minute: '2-digit',
                                   })}
                                 </td>
-                                <td className="py-2.5 pl-2 pr-4 whitespace-nowrap text-right">
-                                  <div className="inline-flex items-center gap-1.5">
+                                <td className="py-2.5 pl-1.5 pr-3 sm:pr-4 whitespace-nowrap text-right">
+                                  <div className="inline-flex items-center gap-1 sm:gap-1.5">
                                     <button
                                       type="button"
                                       onClick={() => openProject(job)}
-                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                                      className={`px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
                                         isCompleted
                                           ? 'bg-black/[0.06] dark:bg-white/[0.08] text-[var(--muted)] hover:bg-black/[0.1]'
                                           : 'bg-[#3182F6]/10 text-[#3182F6] hover:bg-[#3182F6]/15'
@@ -2460,7 +2559,7 @@ export default function HomePage() {
                                       <button
                                         type="button"
                                         onClick={() => handleDownloadVideo(job.id)}
-                                        className="px-2 py-1 rounded-lg bg-black/[0.04] dark:bg-white/[0.06] text-[11px] font-medium hover:bg-black/[0.08]"
+                                        className="hidden sm:inline-flex px-2 py-1 rounded-lg bg-black/[0.04] dark:bg-white/[0.06] text-[11px] font-medium hover:bg-black/[0.08]"
                                       >
                                         저장
                                       </button>
@@ -2468,7 +2567,7 @@ export default function HomePage() {
                                     <button
                                       type="button"
                                       onClick={() => handleDeleteJob(job.id)}
-                                      className="px-2 py-1 rounded-lg text-[11px] text-[var(--muted)] hover:text-[#F04452] hover:bg-[#F04452]/10"
+                                      className="px-1.5 sm:px-2 py-1 rounded-lg text-[11px] text-[var(--muted)] hover:text-[#F04452] hover:bg-[#F04452]/10"
                                     >
                                       삭제
                                     </button>
@@ -2481,6 +2580,8 @@ export default function HomePage() {
                       </table>
                     </div>
                   </div>
+                    );
+                  })()}
                 </div>
               )}
               </>
@@ -2691,45 +2792,6 @@ export default function HomePage() {
         </div>
       )}
     </div>
-  );
-}
-
-function PlatformBadge({
-  label,
-  connected,
-  accountName,
-}: {
-  label: string;
-  connected: boolean;
-  accountName?: string | null;
-}) {
-  return (
-    <span
-      title={accountName || undefined}
-      className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
-        connected
-          ? 'bg-[#00B493]/15 text-[#00B493]'
-          : 'bg-[var(--secondary)] text-[var(--muted)]'
-      }`}
-    >
-      {label}
-      {connected && accountName ? ` · ${accountName}` : connected ? ' ✓' : ''}
-    </span>
-  );
-}
-
-function PlatformScopeBadge({ scope }: { scope: PlatformScope }) {
-  if (scope === 'all') return null;
-  const map: Record<Platform, { label: string; cls: string }> = {
-    youtube: { label: 'YouTube', cls: 'bg-[#EF4444]/10 text-[#DC2626] dark:text-[#FCA5A5]' },
-    tiktok: { label: 'TikTok', cls: 'bg-black/[0.08] dark:bg-white/[0.14] text-[var(--fg)]' },
-    instagram: { label: 'Instagram', cls: 'bg-[#EC4899]/10 text-[#DB2777] dark:text-[#F9A8D4]' },
-  };
-  const item = map[scope];
-  return (
-    <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded-md ${item.cls}`}>
-      {item.label}
-    </span>
   );
 }
 

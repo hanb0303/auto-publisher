@@ -47,12 +47,17 @@ export function isSupabaseConfigured(): boolean {
   );
 }
 
+let cachedSupabaseAdmin: SupabaseClient | null = null;
+
 function getSupabaseAdmin(): SupabaseClient {
-  return createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!,
-    { auth: { persistSession: false } }
-  );
+  if (!cachedSupabaseAdmin) {
+    cachedSupabaseAdmin = createClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY!,
+      { auth: { persistSession: false } }
+    );
+  }
+  return cachedSupabaseAdmin;
 }
 
 interface LocalAccountRecord {
@@ -677,12 +682,27 @@ export async function updateJob(
   if (platform_scope !== undefined || yt_stats !== undefined) {
     let baseCaptions = rest.captions as unknown as Record<string, unknown> | undefined;
     if (!baseCaptions) {
-      const existing = await getJob(id);
-      baseCaptions = (existing?.captions || {
-        ko: { title: '', body: '' },
-        zh: { title: '', body: '' },
-        en: { title: '', body: '' },
-      }) as unknown as Record<string, unknown>;
+      if (isSupabaseConfigured()) {
+        const supabase = getSupabaseAdmin();
+        const { data: capRow } = await supabase
+          .from('publish_jobs')
+          .select('captions')
+          .eq('id', id)
+          .maybeSingle();
+        baseCaptions = (capRow?.captions as Record<string, unknown> | undefined) || {
+          ko: { title: '', body: '' },
+          zh: { title: '', body: '' },
+          en: { title: '', body: '' },
+        };
+      } else {
+        const store = await readLocalStore();
+        const found = store.jobs.find((j) => j.id === id);
+        baseCaptions = (found?.captions as unknown as Record<string, unknown> | undefined) || {
+          ko: { title: '', body: '' },
+          zh: { title: '', body: '' },
+          en: { title: '', body: '' },
+        };
+      }
     }
     const nextCaptions: Record<string, unknown> = { ...baseCaptions };
     if (platform_scope !== undefined) nextCaptions._platform = platform_scope;
@@ -720,6 +740,27 @@ export async function deleteJob(id: string): Promise<void> {
   store.jobs = store.jobs.filter((j) => j.id !== id);
   store.targets = store.targets.filter((t) => t.job_id !== id);
   await writeLocalStore(store);
+}
+
+export async function countJobsByR2Key(r2ObjectKey: string, excludeJobId?: string): Promise<number> {
+  if (!r2ObjectKey) return 0;
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    let query = supabase
+      .from('publish_jobs')
+      .select('id', { count: 'exact', head: true })
+      .eq('r2_object_key', r2ObjectKey);
+    if (excludeJobId) {
+      query = query.neq('id', excludeJobId);
+    }
+    const { count, error } = await query;
+    if (error) throw error;
+    return count || 0;
+  }
+  const store = await readLocalStore();
+  return store.jobs.filter(
+    (j) => j.r2_object_key === r2ObjectKey && (!excludeJobId || j.id !== excludeJobId)
+  ).length;
 }
 
 export async function upsertPublishTarget(target: PublishTarget): Promise<PublishTarget> {

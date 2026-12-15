@@ -75,7 +75,12 @@ ${params.body}`;
     },
   });
 
-  const parsed = JSON.parse(response.text || '{}') as Partial<HindiYouTubeAssets>;
+  let parsed: Partial<HindiYouTubeAssets> = {};
+  try {
+    parsed = JSON.parse(response.text || '{}') as Partial<HindiYouTubeAssets>;
+  } catch {
+    return null;
+  }
   if (!parsed.title && !parsed.srt) return null;
   return {
     title: (parsed.title || params.title).slice(0, 100),
