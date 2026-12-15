@@ -1880,12 +1880,17 @@ export default function HomePage() {
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {filteredJobs.map((job) => {
                   const scope = jobPlatformScope(job);
+                  const isCompleted = job.overall_status === 'completed';
                   const canRetry =
                     job.overall_status === 'failed' || job.overall_status === 'partial';
                   return (
                   <div
                     key={job.id}
-                    className="rounded-[22px] bg-[var(--surface)] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_2px_12px_rgba(0,0,0,0.03)] p-5 flex flex-col justify-between h-full gap-4">
+                    className={`rounded-[22px] border p-5 flex flex-col justify-between h-full gap-4 transition ${
+                      isCompleted
+                        ? 'bg-[#E5E8EB]/75 dark:bg-white/[0.03] border-black/[0.05] dark:border-white/[0.06] opacity-70 grayscale-[50%] hover:opacity-90'
+                        : 'bg-[var(--surface)] border-black/[0.06] dark:border-white/[0.08] shadow-[0_2px_12px_rgba(0,0,0,0.03)]'
+                    }`}>
                       <div className="space-y-3">
                         {/* Top Row */}
                         <div className="flex items-center justify-between gap-2">
@@ -1985,9 +1990,13 @@ export default function HomePage() {
                         <button
                           type="button"
                           onClick={() => openProject(job)}
-                          className="flex-1 h-9 rounded-xl bg-[#3182F6]/10 text-[#3182F6] text-[13px] font-semibold hover:bg-[#3182F6]/15 transition"
+                          className={`flex-1 h-9 rounded-xl text-[13px] font-semibold transition ${
+                            isCompleted
+                              ? 'bg-black/[0.06] dark:bg-white/[0.08] text-[var(--muted)] hover:bg-black/[0.1] dark:hover:bg-white/[0.12]'
+                              : 'bg-[#3182F6]/10 text-[#3182F6] hover:bg-[#3182F6]/15'
+                          }`}
                         >
-                          열기 / 이어서 발행
+                          {isCompleted ? '완료됨 · 다시 열기' : '열기 / 이어서 발행'}
                         </button>
                       {canRetry && (
                         <button
