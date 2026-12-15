@@ -2021,7 +2021,7 @@ export default function HomePage() {
             ) : (
               <>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {filteredJobs.slice(0, 5).map((job) => {
+                {filteredJobs.slice(0, 6).map((job) => {
                   const scope = jobPlatformScope(job);
                   const isCompleted = job.overall_status === 'completed';
                   const canRetry =
@@ -2213,11 +2213,11 @@ export default function HomePage() {
                   );
                 })}
               </div>
-              {filteredJobs.length > 5 && (
+              {filteredJobs.length > 6 && (
                 <div className="space-y-2.5 pt-2">
                   <div className="flex items-center justify-between px-1">
                     <h2 className="text-xs font-bold text-[var(--muted)]">
-                      이전 프로젝트 ({filteredJobs.length - 5}건)
+                      이전 프로젝트 ({filteredJobs.length - 6}건)
                     </h2>
                   </div>
                   <div className="rounded-[20px] bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
@@ -2235,7 +2235,7 @@ export default function HomePage() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[var(--border)]">
-                          {filteredJobs.slice(5).map((job) => {
+                          {filteredJobs.slice(6).map((job) => {
                             const scope = jobPlatformScope(job);
                             const isCompleted = job.overall_status === 'completed';
                             const canRetry =
