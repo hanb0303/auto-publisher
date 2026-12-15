@@ -144,6 +144,9 @@ export default function HomePage() {
   const [projectLang, setProjectLang] = useState<ProjectLang>('ko');
   const [projectPlatform, setProjectPlatform] = useState<PlatformScope>('all');
   const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
+  const [isSyncingStats, setIsSyncingStats] = useState(false);
+  const [selectedJobIds, setSelectedJobIds] = useState<string[]>([]);
+  const [isBatchPublishing, setIsBatchPublishing] = useState(false);
 
   const [showChannelsModal, setShowChannelsModal] = useState(false);
   const [newChannelName, setNewChannelName] = useState('');
@@ -787,6 +790,91 @@ export default function HomePage() {
     }
   }
 
+  async function handleSyncStats() {
+    setIsSyncingStats(true);
+    try {
+      const res = await fetch('/api/analytics/sync', { method: 'POST' });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || '통계 조회에 실패했어요');
+      await refreshJobs();
+      if (json.errors?.length) {
+        showToast(`일부 채널 조회 오류: ${json.errors[0]}`);
+      } else {
+        showToast(`유튜브 영상 ${json.syncedVideos}건의 통계를 새로고침했어요`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '통계 조회에 실패했어요');
+    } finally {
+      setIsSyncingStats(false);
+    }
+  }
+
+  function toggleSelectJob(jobId: string) {
+    setSelectedJobIds((prev) =>
+      prev.includes(jobId) ? prev.filter((id) => id !== jobId) : [...prev, jobId]
+    );
+  }
+
+  async function handleBatchPublish() {
+    if (selectedJobIds.length === 0) return;
+    setIsBatchPublishing(true);
+    let okCount = 0;
+    let failCount = 0;
+    try {
+      for (const id of selectedJobIds) {
+        const job = jobs.find((j) => j.id === id);
+        if (!job) continue;
+        const scope = jobPlatformScope(job);
+        const lang = jobLang(job);
+        const existingTargets = job.targets || [];
+        const targetsPayload =
+          existingTargets.length > 0
+            ? existingTargets.map((t) => {
+                const isDraft = !t.yt_enabled && !t.tt_enabled && !t.ig_enabled;
+                return {
+                  channelId: t.channel_id,
+                  ytEnabled: isDraft ? scope === 'youtube' || scope === 'all' : t.yt_enabled,
+                  ttEnabled: isDraft ? scope === 'tiktok' : t.tt_enabled,
+                  igEnabled: isDraft ? scope === 'instagram' : t.ig_enabled,
+                  lang: t.lang || lang,
+                  igScheduleAt: t.ig_schedule_at || null,
+                };
+              })
+            : channels
+                .filter((c) => channelLang(c) === lang)
+                .map((c) => ({
+                  channelId: c.id,
+                  ytEnabled: scope === 'youtube' || scope === 'all',
+                  ttEnabled: scope === 'tiktok',
+                  igEnabled: scope === 'instagram',
+                  lang,
+                  igScheduleAt: null,
+                }));
+
+        const res = await fetch('/api/publish', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            jobId: job.id,
+            platformScope: scope,
+            targets: targetsPayload,
+          }),
+        });
+        if (res.ok) okCount++;
+        else failCount++;
+      }
+      setSelectedJobIds([]);
+      await refreshJobs();
+      showToast(
+        failCount === 0
+          ? `${okCount}개 프로젝트 일괄 발행을 시작했어요`
+          : `${okCount}개 시작, ${failCount}개 실패했어요`
+      );
+    } finally {
+      setIsBatchPublishing(false);
+    }
+  }
+
   async function handleCancelIg(jobId: string, targetId?: string) {
     try {
       const res = await fetch(`/api/jobs/${jobId}/cancel`, {
@@ -944,6 +1032,18 @@ export default function HomePage() {
       (j) => j.overall_status === 'failed' || j.overall_status === 'partial'
     ).length,
   };
+  const ytTotals = jobs.reduce(
+    (acc, j) => {
+      if (!j.yt_stats) return acc;
+      for (const st of Object.values(j.yt_stats)) {
+        acc.views += st.views || 0;
+        acc.likes += st.likes || 0;
+        acc.syncedCount += 1;
+      }
+      return acc;
+    },
+    { views: 0, likes: 0, syncedCount: 0 }
+  );
 
   return (
     <div className="min-h-screen">
@@ -1741,19 +1841,61 @@ export default function HomePage() {
           <section className="space-y-5">
             <div className="flex flex-wrap items-start sm:items-center justify-between gap-3">
               <div className="min-w-0">
-                <h1 className="text-[24px] font-bold">프로젝트 보드</h1>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h1 className="text-[24px] font-bold">프로젝트 보드</h1>
+                  {ytTotals.syncedCount > 0 && (
+                    <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--border)] text-[var(--muted)] tabular-nums">
+                      유튜브 조회 {ytTotals.views.toLocaleString()} · 좋아요 {ytTotals.likes.toLocaleString()}
+                    </span>
+                  )}
+                </div>
                 <p className="text-sm text-[var(--muted)] mt-1">
                   영상별 초안·발행 상태와 채널별 결과를 관리하세요.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={resetComposer}
-                className="shrink-0 inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-[#3182F6] text-white text-sm font-semibold shadow-sm hover:bg-[#1B64DA] transition active:scale-[0.98]"
-              >
-                + 새 영상 만들기
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleSyncStats}
+                  disabled={isSyncingStats}
+                  className="inline-flex items-center gap-1 px-3.5 py-2.5 rounded-full bg-[var(--surface)] border border-[var(--border)] text-xs font-semibold hover:border-black/20 dark:hover:border-white/20 transition disabled:opacity-50"
+                >
+                  {isSyncingStats ? '조회 중...' : '↻ 통계 새로고침'}
+                </button>
+                <button
+                  type="button"
+                  onClick={resetComposer}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-[#3182F6] text-white text-sm font-semibold shadow-sm hover:bg-[#1B64DA] transition active:scale-[0.98]"
+                >
+                  + 새 영상 만들기
+                </button>
+              </div>
             </div>
+
+            {selectedJobIds.length > 0 && (
+              <div className="rounded-2xl bg-[#3182F6]/10 border border-[#3182F6]/30 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#3182F6]">
+                  {selectedJobIds.length}개 프로젝트 선택됨
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedJobIds([])}
+                    className="px-3 py-1.5 rounded-xl text-xs font-semibold text-[var(--muted)] hover:text-[var(--fg)]"
+                  >
+                    선택 해제
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleBatchPublish}
+                    disabled={isBatchPublishing}
+                    className="px-4 py-1.5 rounded-xl bg-[#3182F6] text-white text-xs font-semibold hover:bg-[#1B64DA] transition disabled:opacity-50"
+                  >
+                    {isBatchPublishing ? '발행 중...' : `${selectedJobIds.length}개 일괄 발행하기`}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Compact Status + Unified Filter Toolbar */}
             <div className="space-y-2.5">
@@ -1895,6 +2037,15 @@ export default function HomePage() {
                         {/* Top Row */}
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {!isCompleted && (
+                              <input
+                                type="checkbox"
+                                aria-label="일괄 발행 선택"
+                                checked={selectedJobIds.includes(job.id)}
+                                onChange={() => toggleSelectJob(job.id)}
+                                className="w-4 h-4 rounded accent-[#3182F6] cursor-pointer"
+                              />
+                            )}
                             <OverallStatusBadge status={job.overall_status} />
                             <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-md bg-[#3182F6]/10 text-[#3182F6]">
                               {LANG_LABEL[jobLang(job)]}
@@ -1984,6 +2135,45 @@ export default function HomePage() {
                           })}
                         </div>
                       )}
+
+                      {/* YouTube stats & Hindi caption status */}
+                      {(() => {
+                        const statsEntries = (job.targets || [])
+                          .filter((t) => t.yt_video_id && job.yt_stats?.[t.yt_video_id])
+                          .map((t) => ({
+                            videoId: t.yt_video_id!,
+                            st: job.yt_stats![t.yt_video_id!],
+                          }));
+                        if (statsEntries.length === 0) return null;
+                        const first = statsEntries[0];
+                        return (
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-[11px] text-[var(--muted)]">
+                            <div className="flex flex-wrap items-center gap-2.5 tabular-nums">
+                              <span>👁 {first.st.views.toLocaleString()}</span>
+                              <span>♥ {first.st.likes.toLocaleString()}</span>
+                              <span>💬 {first.st.comments.toLocaleString()}</span>
+                              {first.st.hasHindiCaption === true && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#00B493]/15 text-[#00B493] font-semibold">
+                                  힌디어 자막 ✓
+                                </span>
+                              )}
+                              {first.st.hasHindiCaption === false && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#FF6B00]/15 text-[#FF6B00] font-semibold">
+                                  {first.st.hasHindiLoc ? '힌디어 제목만 · 자막 없음' : '힌디어 자막 없음'}
+                                </span>
+                              )}
+                            </div>
+                            <a
+                              href={`https://studio.youtube.com/video/${first.videoId}/translations`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-[#3182F6] font-semibold hover:underline"
+                            >
+                              Studio ↗
+                            </a>
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     <div className="pt-3.5 border-t border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between gap-2">

@@ -1,6 +1,6 @@
 import { google } from 'googleapis';
 import { Readable } from 'stream';
-import { CaptionsMap, LangKey } from './types';
+import { CaptionsMap, LangKey, YouTubeVideoStats } from './types';
 import { getSocialAccount, saveSocialAccount } from './store';
 import { createDownloadPresignedUrl, getPublicMediaUrl, isR2Configured } from './r2';
 import { generateHindiYouTubeAssets, HindiYouTubeAssets } from './hindi';
@@ -11,20 +11,11 @@ const YT_LANG_MAP: Record<LangKey, string> = {
   en: 'en',
 };
 
-export async function uploadToYouTubePrivate(params: {
-  r2ObjectKey: string;
-  captions: CaptionsMap;
-  channelId?: string;
-  lang?: LangKey;
-}): Promise<{ videoId: string }> {
-  const acc = await getSocialAccount('youtube', params.channelId);
+async function getYouTubeClient(channelId?: string) {
+  const acc = await getSocialAccount('youtube', channelId);
   if (!acc) {
     throw new Error('유튜브 계정이 연결되어 있지 않아요.');
   }
-  if (!isR2Configured()) {
-    throw new Error('R2 스토리지 환경변수가 설정되지 않았어요.');
-  }
-
   const oauth2Client = new google.auth.OAuth2(
     process.env.GOOGLE_CLIENT_ID,
     process.env.GOOGLE_CLIENT_SECRET,
@@ -42,7 +33,7 @@ export async function uploadToYouTubePrivate(params: {
     if (credentials.access_token) {
       oauth2Client.setCredentials(credentials);
       await saveSocialAccount({
-        channelId: params.channelId,
+        channelId,
         platform: 'youtube',
         accessToken: credentials.access_token,
         refreshToken: credentials.refresh_token ?? acc.refreshToken,
@@ -52,14 +43,77 @@ export async function uploadToYouTubePrivate(params: {
       });
     }
   }
+  return google.youtube({ version: 'v3', auth: oauth2Client });
+}
+
+export async function fetchYouTubeVideoStats(
+  channelId: string,
+  videoIds: string[]
+): Promise<Record<string, YouTubeVideoStats>> {
+  const uniqueIds = Array.from(new Set(videoIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return {};
+
+  const youtube = await getYouTubeClient(channelId);
+  const now = new Date().toISOString();
+  const out: Record<string, YouTubeVideoStats> = {};
+
+  for (let i = 0; i < uniqueIds.length; i += 50) {
+    const batch = uniqueIds.slice(i, i + 50);
+    const res = await youtube.videos.list({
+      part: ['statistics', 'localizations'],
+      id: batch,
+    });
+    for (const item of res.data.items || []) {
+      if (!item.id) continue;
+      out[item.id] = {
+        views: Number(item.statistics?.viewCount || 0),
+        likes: Number(item.statistics?.likeCount || 0),
+        comments: Number(item.statistics?.commentCount || 0),
+        hasHindiLoc: Boolean(item.localizations && 'hi' in item.localizations),
+        updatedAt: now,
+      };
+    }
+  }
+
+  // Check Hindi caption track presence (non-fatal if youtube.force-ssl hasn't been re-authed yet)
+  await Promise.allSettled(
+    uniqueIds.slice(0, 15).map(async (vid) => {
+      if (!out[vid]) return;
+      try {
+        const capRes = await youtube.captions.list({
+          part: ['snippet'],
+          videoId: vid,
+        });
+        const hasHi = (capRes.data.items || []).some(
+          (c) => c.snippet?.language === 'hi'
+        );
+        out[vid].hasHindiCaption = hasHi;
+      } catch {
+        // Leave hasHindiCaption undefined if permission missing
+      }
+    })
+  );
+
+  return out;
+}
+
+export async function uploadToYouTubePrivate(params: {
+  r2ObjectKey: string;
+  captions: CaptionsMap;
+  channelId?: string;
+  lang?: LangKey;
+}): Promise<{ videoId: string }> {
+  if (!isR2Configured()) {
+    throw new Error('R2 스토리지 환경변수가 설정되지 않았어요.');
+  }
+
+  const youtube = await getYouTubeClient(params.channelId);
 
   const downloadUrl = await createDownloadPresignedUrl(params.r2ObjectKey);
   const mediaRes = await fetch(downloadUrl);
   if (!mediaRes.ok || !mediaRes.body) {
     throw new Error('R2에서 영상을 가져오지 못했어요.');
   }
-
-  const youtube = google.youtube({ version: 'v3', auth: oauth2Client });
   const contentLength = Number(mediaRes.headers.get('content-length') || '0');
   let videoBuffer: Buffer | null = null;
   let nodeStream: Readable;

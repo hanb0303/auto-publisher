@@ -11,6 +11,7 @@ import {
   PublishJob,
   PublishTarget,
   SocialAccountStatus,
+  YouTubeVideoStats,
 } from './types';
 import { encryptToken, decryptToken } from './crypto';
 
@@ -23,10 +24,20 @@ function extractPlatformScope(job: PublishJob): PlatformScope {
   return 'all';
 }
 
+function extractYtStats(job: PublishJob): Record<string, YouTubeVideoStats> | undefined {
+  if (job.yt_stats) return job.yt_stats;
+  const raw = (job.captions as unknown as Record<string, unknown>)?._yt_stats;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, YouTubeVideoStats>;
+  }
+  return undefined;
+}
+
 function mapJob(row: PublishJob): PublishJob {
   return {
     ...row,
     platform_scope: extractPlatformScope(row),
+    yt_stats: extractYtStats(row),
   };
 }
 
@@ -631,12 +642,15 @@ export async function getJob(id: string): Promise<PublishJob | null> {
 }
 
 export async function createJob(job: PublishJob): Promise<PublishJob> {
-  const { targets: _targets, platform_scope, ...rest } = job;
-  const captionsWithMeta =
-    platform_scope && platform_scope !== 'all'
-      ? { ...rest.captions, _platform: platform_scope }
-      : rest.captions;
-  const dbJob = { ...rest, captions: captionsWithMeta };
+  const { targets: _targets, platform_scope, yt_stats, ...rest } = job;
+  const captionsWithMeta: Record<string, unknown> = { ...(rest.captions as unknown as Record<string, unknown>) };
+  if (platform_scope && platform_scope !== 'all') {
+    captionsWithMeta._platform = platform_scope;
+  }
+  if (yt_stats) {
+    captionsWithMeta._yt_stats = yt_stats;
+  }
+  const dbJob = { ...rest, captions: captionsWithMeta as unknown as PublishJob['captions'] };
   if (isSupabaseConfigured()) {
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase
@@ -658,10 +672,10 @@ export async function updateJob(
   patch: Partial<PublishJob>
 ): Promise<PublishJob | null> {
   const updatedAt = new Date().toISOString();
-  const { targets: _targets, platform_scope, ...rest } = patch;
+  const { targets: _targets, platform_scope, yt_stats, ...rest } = patch;
   const dbPatch: Record<string, unknown> = { ...rest };
-  if (platform_scope !== undefined) {
-    let baseCaptions = rest.captions as Record<string, unknown> | undefined;
+  if (platform_scope !== undefined || yt_stats !== undefined) {
+    let baseCaptions = rest.captions as unknown as Record<string, unknown> | undefined;
     if (!baseCaptions) {
       const existing = await getJob(id);
       baseCaptions = (existing?.captions || {
@@ -670,7 +684,10 @@ export async function updateJob(
         en: { title: '', body: '' },
       }) as unknown as Record<string, unknown>;
     }
-    dbPatch.captions = { ...baseCaptions, _platform: platform_scope };
+    const nextCaptions: Record<string, unknown> = { ...baseCaptions };
+    if (platform_scope !== undefined) nextCaptions._platform = platform_scope;
+    if (yt_stats !== undefined) nextCaptions._yt_stats = yt_stats;
+    dbPatch.captions = nextCaptions;
   }
   if (isSupabaseConfigured()) {
     const supabase = getSupabaseAdmin();

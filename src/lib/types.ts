@@ -54,6 +54,15 @@ export interface PublishTarget {
   updated_at: string;
 }
 
+export interface YouTubeVideoStats {
+  views: number;
+  likes: number;
+  comments: number;
+  hasHindiLoc?: boolean;
+  hasHindiCaption?: boolean;
+  updatedAt: string;
+}
+
 export interface PublishJob {
   id: string;
   project_name?: string | null;
@@ -67,6 +76,7 @@ export interface PublishJob {
   yt_status: PlatformUploadStatus;
   yt_video_id?: string | null;
   yt_error?: string | null;
+  yt_stats?: Record<string, YouTubeVideoStats>;
   tt_enabled: boolean;
   tt_status: PlatformUploadStatus;
   tt_publish_id?: string | null;
