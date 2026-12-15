@@ -1755,106 +1755,121 @@ export default function HomePage() {
               </button>
             </div>
 
-            {/* Status summary strip */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              {([
-                { key: 'draft' as const, label: '발행 대기', count: statusCounts.draft, tone: 'text-[var(--fg)]' },
-                { key: 'active' as const, label: '진행 · 예약', count: statusCounts.active, tone: 'text-[#3182F6]' },
-                { key: 'completed' as const, label: '발행 완료', count: statusCounts.completed, tone: 'text-[#00B493]' },
-                { key: 'failed' as const, label: '실패', count: statusCounts.failed, tone: 'text-[#F04452]' },
-              ]).map((s) => (
-                <button
-                  key={s.key}
-                  type="button"
-                  onClick={() => setFilterStatus((prev) => (prev === s.key ? 'all' : s.key))}
-                  className={`rounded-2xl px-4 py-3 text-left transition border ${
-                    filterStatus === s.key
-                      ? 'bg-[#3182F6]/10 border-[#3182F6]'
-                      : 'bg-[var(--surface)] border-[var(--border)] hover:border-black/15 dark:hover:border-white/20'
-                  }`}
-                >
-                  <div className="text-[11px] font-semibold text-[var(--muted)]">{s.label}</div>
-                  <div className={`text-xl font-bold tabular-nums mt-0.5 ${s.tone}`}>{s.count}</div>
-                </button>
-              ))}
-            </div>
+            {/* Compact Status + Unified Filter Toolbar */}
+            <div className="space-y-2.5">
+              {/* Row 1: Compact Status Chips */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {([
+                  { key: 'all' as const, label: '전체', count: jobs.length, dot: 'bg-[var(--muted)]' },
+                  { key: 'draft' as const, label: '발행 대기', count: statusCounts.draft, dot: 'bg-[#8B95A1]' },
+                  { key: 'active' as const, label: '진행·예약', count: statusCounts.active, dot: 'bg-[#3182F6]' },
+                  { key: 'completed' as const, label: '완료', count: statusCounts.completed, dot: 'bg-[#00B493]' },
+                  { key: 'failed' as const, label: '실패', count: statusCounts.failed, dot: 'bg-[#F04452]' },
+                ]).map((s) => (
+                  <button
+                    key={s.key}
+                    type="button"
+                    onClick={() => setFilterStatus(s.key)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition ${
+                      filterStatus === s.key
+                        ? 'bg-[var(--fg)] text-[var(--bg)]'
+                        : 'bg-[var(--surface)] border border-[var(--border)] text-[var(--fg)] hover:border-black/20 dark:hover:border-white/20'
+                    }`}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${s.dot}`} />
+                    <span>{s.label}</span>
+                    <span className="tabular-nums opacity-75">{s.count}</span>
+                  </button>
+                ))}
+                {(filterStatus !== 'all' || filterPlatform !== 'all' || filterChannelId !== 'all' || filterLang !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterStatus('all');
+                      setFilterPlatform('all');
+                      setFilterChannelId('all');
+                      setFilterLang('all');
+                    }}
+                    className="ml-auto px-2.5 py-1 text-xs font-semibold text-[#3182F6] hover:underline"
+                  >
+                    필터 초기화
+                  </button>
+                )}
+              </div>
 
-            {/* Platform filter pills */}
-            <div className="flex flex-wrap gap-2">
-              {([
-                { key: 'all' as const, label: `전체 플랫폼 (${jobs.length})` },
-                { key: 'youtube' as const, label: `YouTube (${platformCounts.youtube})` },
-                { key: 'tiktok' as const, label: `TikTok (${platformCounts.tiktok})` },
-                { key: 'instagram' as const, label: `Instagram (${platformCounts.instagram})` },
-              ]).map((p) => (
-                <button
-                  key={p.key}
-                  type="button"
-                  onClick={() => setFilterPlatform(p.key)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold transition ${
-                    filterPlatform === p.key
-                      ? 'bg-[#3182F6] text-white'
-                      : 'bg-[var(--surface)] border border-[var(--border)] text-[var(--fg)]'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
+              {/* Row 2: Unified Channel (KO/EN) + Platform Toolbar */}
+              <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-2 flex flex-wrap items-center justify-between gap-2">
+                {/* Channels (includes KO/EN badge) */}
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterChannelId('all');
+                      setFilterLang('all');
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold transition ${
+                      filterChannelId === 'all' && filterLang === 'all'
+                        ? 'bg-[#3182F6] text-white'
+                        : 'text-[var(--muted)] hover:text-[var(--fg)] hover:bg-[var(--bg)]'
+                    }`}
+                  >
+                    전체 채널
+                  </button>
+                  {channels.map((ch) => (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      onClick={() => {
+                        setFilterChannelId(ch.id);
+                        setFilterLang('all');
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition ${
+                        filterChannelId === ch.id
+                          ? 'bg-[#3182F6] text-white'
+                          : 'text-[var(--fg)] hover:bg-[var(--bg)]'
+                      }`}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: ch.color || '#3182F6' }}
+                      />
+                      <span>{ch.name}</span>
+                      <span
+                        className={`text-[10px] font-bold px-1 py-0.2 rounded ${
+                          filterChannelId === ch.id
+                            ? 'bg-white/20 text-white'
+                            : 'bg-black/[0.05] dark:bg-white/[0.08] text-[var(--muted)]'
+                        }`}
+                      >
+                        {LANG_LABEL[channelLang(ch)]}
+                      </span>
+                    </button>
+                  ))}
+                </div>
 
-            {/* Language filter pills */}
-            <div className="flex flex-wrap gap-2">
-              {([
-                { key: 'all' as const, label: `전체 언어 (${jobs.length})` },
-                { key: 'ko' as const, label: `KO (${langCounts.ko})` },
-                { key: 'en' as const, label: `EN (${langCounts.en})` },
-              ]).map((f) => (
-                <button
-                  key={f.key}
-                  type="button"
-                  onClick={() => setFilterLang(f.key)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold transition ${
-                    filterLang === f.key
-                      ? 'bg-[var(--fg)] text-[var(--bg)]'
-                      : 'bg-[var(--surface)] border border-[var(--border)] text-[var(--fg)]'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Channel filter pills */}
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setFilterChannelId('all')}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold transition ${
-                  filterChannelId === 'all'
-                    ? 'bg-[#3182F6] text-white'
-                    : 'bg-[var(--surface)] border border-[var(--border)] text-[var(--fg)]'
-                }`}
-              >
-                전체 ({jobs.length})
-              </button>
-              {channels.map((ch) => (
-                <button
-                  key={ch.id}
-                  type="button"
-                  onClick={() => setFilterChannelId(ch.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition ${
-                    filterChannelId === ch.id
-                      ? 'bg-[#3182F6] text-white'
-                      : 'bg-[var(--surface)] border border-[var(--border)] text-[var(--fg)]'
-                  }`}
-                >
-                  <span
-                    className="w-2 h-2 rounded-full"
-                    style={{ backgroundColor: ch.color || '#3182F6' }}
-                  />
-                  {ch.name}
-                </button>
-              ))}
+                {/* Platforms */}
+                <div className="flex flex-wrap items-center gap-1 border-t sm:border-t-0 sm:border-l border-[var(--border)] pt-1.5 sm:pt-0 sm:pl-2 w-full sm:w-auto">
+                  {([
+                    { key: 'all' as const, label: '전체', count: jobs.length },
+                    { key: 'youtube' as const, label: 'YouTube', count: platformCounts.youtube },
+                    { key: 'tiktok' as const, label: 'TikTok', count: platformCounts.tiktok },
+                    { key: 'instagram' as const, label: 'IG', count: platformCounts.instagram },
+                  ]).map((p) => (
+                    <button
+                      key={p.key}
+                      type="button"
+                      onClick={() => setFilterPlatform(p.key)}
+                      className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold transition ${
+                        filterPlatform === p.key
+                          ? 'bg-[var(--fg)] text-[var(--bg)]'
+                          : 'text-[var(--muted)] hover:text-[var(--fg)] hover:bg-[var(--bg)]'
+                      }`}
+                    >
+                      {p.label} <span className="tabular-nums opacity-75">{p.count}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             {filteredJobs.length === 0 ? (
