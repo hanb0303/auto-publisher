@@ -2019,8 +2019,9 @@ export default function HomePage() {
                 조건에 맞는 프로젝트가 없어요.
               </div>
             ) : (
+              <>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {filteredJobs.map((job) => {
+                {filteredJobs.slice(0, 5).map((job) => {
                   const scope = jobPlatformScope(job);
                   const isCompleted = job.overall_status === 'completed';
                   const canRetry =
@@ -2212,6 +2213,180 @@ export default function HomePage() {
                   );
                 })}
               </div>
+              {filteredJobs.length > 5 && (
+                <div className="space-y-2.5 pt-2">
+                  <div className="flex items-center justify-between px-1">
+                    <h2 className="text-xs font-bold text-[var(--muted)]">
+                      이전 프로젝트 ({filteredJobs.length - 5}건)
+                    </h2>
+                  </div>
+                  <div className="rounded-[20px] bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-[var(--border)] text-[11px] font-semibold text-[var(--muted)] bg-black/[0.02] dark:bg-white/[0.02]">
+                            <th className="py-2.5 pl-4 pr-2 w-8"></th>
+                            <th className="py-2.5 px-2 whitespace-nowrap">상태</th>
+                            <th className="py-2.5 px-2">프로젝트</th>
+                            <th className="py-2.5 px-2 whitespace-nowrap hidden md:table-cell">채널 · 결과</th>
+                            <th className="py-2.5 px-2 whitespace-nowrap hidden lg:table-cell">통계</th>
+                            <th className="py-2.5 px-2 whitespace-nowrap hidden sm:table-cell">일시</th>
+                            <th className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">작업</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border)]">
+                          {filteredJobs.slice(5).map((job) => {
+                            const scope = jobPlatformScope(job);
+                            const isCompleted = job.overall_status === 'completed';
+                            const canRetry =
+                              job.overall_status === 'failed' || job.overall_status === 'partial';
+                            const firstStat = (job.targets || [])
+                              .filter((t) => t.yt_video_id && job.yt_stats?.[t.yt_video_id])
+                              .map((t) => job.yt_stats![t.yt_video_id!])[0];
+                            return (
+                              <tr
+                                key={job.id}
+                                className={`transition hover:bg-black/[0.02] dark:hover:bg-white/[0.03] ${
+                                  isCompleted ? 'opacity-65 bg-black/[0.015] dark:bg-white/[0.015]' : ''
+                                }`}
+                              >
+                                <td className="py-2.5 pl-4 pr-2">
+                                  {!isCompleted && (
+                                    <input
+                                      type="checkbox"
+                                      aria-label="일괄 발행 선택"
+                                      checked={selectedJobIds.includes(job.id)}
+                                      onChange={() => toggleSelectJob(job.id)}
+                                      className="w-3.5 h-3.5 rounded accent-[#3182F6] cursor-pointer align-middle"
+                                    />
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-2 whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1">
+                                    <OverallStatusBadge status={job.overall_status} />
+                                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#3182F6]/10 text-[#3182F6]">
+                                      {LANG_LABEL[jobLang(job)]}
+                                    </span>
+                                    {scope !== 'all' && <PlatformScopeBadge scope={scope} />}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-2 max-w-[260px]">
+                                  <button
+                                    type="button"
+                                    onClick={() => openProject(job)}
+                                    className="font-semibold text-[13px] text-left truncate block w-full hover:text-[#3182F6] transition"
+                                  >
+                                    {job.project_name ||
+                                      job.captions?.ko?.title ||
+                                      job.captions?.en?.title ||
+                                      job.captions?.zh?.title ||
+                                      job.video_filename}
+                                  </button>
+                                </td>
+                                <td className="py-2.5 px-2 whitespace-nowrap hidden md:table-cell">
+                                  <div className="flex items-center gap-1.5">
+                                    {(job.targets || []).map((t) => {
+                                      const ch = channelMap.get(t.channel_id);
+                                      return (
+                                        <span
+                                          key={t.id}
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-black/[0.04] dark:bg-white/[0.06] text-[11px]"
+                                        >
+                                          <span
+                                            className="w-1.5 h-1.5 rounded-full"
+                                            style={{ backgroundColor: ch?.color || '#3182F6' }}
+                                          />
+                                          <span className="font-medium">{ch?.name || '채널'}</span>
+                                          {!t.yt_enabled && !t.tt_enabled && !t.ig_enabled && (
+                                            <span className="text-[var(--muted)]">대기</span>
+                                          )}
+                                          {t.yt_enabled && (
+                                            <span className="text-[var(--muted)]">
+                                              YT <StatusText status={t.yt_status} />
+                                            </span>
+                                          )}
+                                          {t.tt_enabled && (
+                                            <span className="text-[var(--muted)]">
+                                              TT <StatusText status={t.tt_status} />
+                                            </span>
+                                          )}
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-2 whitespace-nowrap hidden lg:table-cell text-[11px] text-[var(--muted)] tabular-nums">
+                                  {firstStat ? (
+                                    <div className="inline-flex items-center gap-2">
+                                      <span>👁 {firstStat.views.toLocaleString()}</span>
+                                      <span>♥ {firstStat.likes.toLocaleString()}</span>
+                                      {firstStat.hasHindiCaption === true && (
+                                        <span className="text-[#00B493] font-semibold">HI✓</span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    '—'
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-2 whitespace-nowrap hidden sm:table-cell text-[11px] text-[var(--muted)] tabular-nums">
+                                  {new Date(job.created_at).toLocaleString('ko-KR', {
+                                    month: 'numeric',
+                                    day: 'numeric',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </td>
+                                <td className="py-2.5 pl-2 pr-4 whitespace-nowrap text-right">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => openProject(job)}
+                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                                        isCompleted
+                                          ? 'bg-black/[0.06] dark:bg-white/[0.08] text-[var(--muted)] hover:bg-black/[0.1]'
+                                          : 'bg-[#3182F6]/10 text-[#3182F6] hover:bg-[#3182F6]/15'
+                                      }`}
+                                    >
+                                      {isCompleted ? '열기' : '발행'}
+                                    </button>
+                                    {canRetry && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRetryJob(job)}
+                                        disabled={retryingJobId === job.id}
+                                        className="px-2 py-1 rounded-lg bg-[#F04452]/10 text-[#F04452] text-[11px] font-semibold"
+                                      >
+                                        재시도
+                                      </button>
+                                    )}
+                                    {job.r2_object_key && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDownloadVideo(job.id)}
+                                        className="px-2 py-1 rounded-lg bg-black/[0.04] dark:bg-white/[0.06] text-[11px] font-medium hover:bg-black/[0.08]"
+                                      >
+                                        저장
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteJob(job.id)}
+                                      className="px-2 py-1 rounded-lg text-[11px] text-[var(--muted)] hover:text-[#F04452] hover:bg-[#F04452]/10"
+                                    >
+                                      삭제
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
+              </>
             )}
           </section>
         )}
