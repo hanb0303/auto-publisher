@@ -5,11 +5,12 @@ import {
   deleteJob,
   getChannel,
   getJob,
+  listJobs,
   updateJob,
   upsertPublishTarget,
 } from '@/lib/store';
 import { deleteR2Object } from '@/lib/r2';
-import { CaptionsMap, LangKey, PublishJob } from '@/lib/types';
+import { CaptionsMap, LangKey, PlatformScope, PublishJob } from '@/lib/types';
 
 export async function PATCH(
   req: NextRequest,
@@ -40,6 +41,11 @@ export async function PATCH(
     }
     if ('captions' in body && body.captions) {
       patch.captions = body.captions as CaptionsMap;
+    }
+
+    const rawScope = body.platform_scope ?? body.platformScope;
+    if (['youtube', 'tiktok', 'instagram', 'all'].includes(String(rawScope))) {
+      patch.platform_scope = String(rawScope) as PlatformScope;
     }
 
     const rawLang = body.lang;
@@ -106,7 +112,11 @@ export async function DELETE(
     const { id } = await context.params;
     const job = await getJob(id);
     if (job?.r2_object_key) {
-      await deleteR2Object(job.r2_object_key).catch(() => {});
+      const allJobs = await listJobs(200);
+      const usedByOther = allJobs.some((j) => j.id !== id && j.r2_object_key === job.r2_object_key);
+      if (!usedByOther) {
+        await deleteR2Object(job.r2_object_key).catch(() => {});
+      }
     }
     await deleteJob(id);
     return NextResponse.json({ ok: true });

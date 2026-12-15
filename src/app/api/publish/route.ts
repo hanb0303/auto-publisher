@@ -129,6 +129,11 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const rawScope = body.platform_scope ?? body.platformScope;
+    const platformScope = (['youtube', 'tiktok', 'instagram', 'all'].includes(String(rawScope))
+      ? String(rawScope)
+      : existingJob?.platform_scope || 'all') as 'youtube' | 'tiktok' | 'instagram' | 'all';
+
     const now = new Date().toISOString();
     const firstIn = targetsInput[0];
     let savedJob: PublishJob;
@@ -136,6 +141,7 @@ export async function POST(req: NextRequest) {
     if (existingJob) {
       const updated = await updateJob(existingJob.id, {
         project_name: projectName,
+        platform_scope: platformScope,
         video_filename: videoFilename,
         r2_object_key: r2ObjectKey,
         file_size: fileSize,
@@ -147,6 +153,7 @@ export async function POST(req: NextRequest) {
       const newJob: PublishJob = {
         id: jobId || crypto.randomUUID(),
         project_name: projectName,
+        platform_scope: platformScope,
         overall_status: 'active',
         video_filename: videoFilename,
         r2_object_key: r2ObjectKey,

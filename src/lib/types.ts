@@ -1,5 +1,6 @@
 export type LangKey = 'ko' | 'zh' | 'en';
 export type Platform = 'youtube' | 'tiktok' | 'instagram';
+export type PlatformScope = 'all' | Platform;
 
 export interface LangCaption {
   title: string;
@@ -56,6 +57,7 @@ export interface PublishTarget {
 export interface PublishJob {
   id: string;
   project_name?: string | null;
+  platform_scope?: PlatformScope;
   overall_status?: ProjectOverallStatus;
   video_filename: string;
   r2_object_key: string | null;

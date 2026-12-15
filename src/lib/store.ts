@@ -6,12 +6,29 @@ import {
   Channel,
   LangKey,
   Platform,
+  PlatformScope,
   ProjectOverallStatus,
   PublishJob,
   PublishTarget,
   SocialAccountStatus,
 } from './types';
 import { encryptToken, decryptToken } from './crypto';
+
+function extractPlatformScope(job: PublishJob): PlatformScope {
+  const capMeta = (job.captions as unknown as Record<string, unknown>)?._platform;
+  const raw = job.platform_scope || (typeof capMeta === 'string' ? capMeta : undefined);
+  if (raw === 'youtube' || raw === 'tiktok' || raw === 'instagram' || raw === 'all') {
+    return raw;
+  }
+  return 'all';
+}
+
+function mapJob(row: PublishJob): PublishJob {
+  return {
+    ...row,
+    platform_scope: extractPlatformScope(row),
+  };
+}
 
 export function isSupabaseConfigured(): boolean {
   return Boolean(
@@ -557,11 +574,11 @@ export async function listJobs(limit = 50): Promise<PublishJob[]> {
     }
     return jobs.map((j) => {
       const targets = byJob.get(j.id) || [];
-      return {
+      return mapJob({
         ...j,
         targets,
         overall_status: computeOverallStatus(j, targets),
-      };
+      });
     });
   }
   const store = await readLocalStore();
@@ -570,11 +587,11 @@ export async function listJobs(limit = 50): Promise<PublishJob[]> {
     .slice(0, limit)
     .map((j) => {
       const targets = store.targets.filter((t) => t.job_id === j.id).map(mapTarget);
-      return {
+      return mapJob({
         ...j,
         targets,
         overall_status: computeOverallStatus(j, targets),
-      };
+      });
     });
 }
 
@@ -596,25 +613,30 @@ export async function getJob(id: string): Promise<PublishJob | null> {
     if (targetErr) throw targetErr;
     const job = data as PublishJob;
     const targets = ((targetRows || []) as PublishTarget[]).map(mapTarget);
-    return {
+    return mapJob({
       ...job,
       targets,
       overall_status: computeOverallStatus(job, targets),
-    };
+    });
   }
   const store = await readLocalStore();
   const job = store.jobs.find((j) => j.id === id);
   if (!job) return null;
   const targets = store.targets.filter((t) => t.job_id === id).map(mapTarget);
-  return {
+  return mapJob({
     ...job,
     targets,
     overall_status: computeOverallStatus(job, targets),
-  };
+  });
 }
 
 export async function createJob(job: PublishJob): Promise<PublishJob> {
-  const { targets: _targets, ...dbJob } = job;
+  const { targets: _targets, platform_scope, ...rest } = job;
+  const captionsWithMeta =
+    platform_scope && platform_scope !== 'all'
+      ? { ...rest.captions, _platform: platform_scope }
+      : rest.captions;
+  const dbJob = { ...rest, captions: captionsWithMeta };
   if (isSupabaseConfigured()) {
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase
@@ -623,12 +645,12 @@ export async function createJob(job: PublishJob): Promise<PublishJob> {
       .select()
       .single();
     if (error) throw error;
-    return { ...(data as PublishJob), targets: [] };
+    return mapJob({ ...(data as PublishJob), targets: [] });
   }
   const store = await readLocalStore();
   store.jobs.unshift(dbJob);
   await writeLocalStore(store);
-  return { ...dbJob, targets: [] };
+  return mapJob({ ...dbJob, targets: [] });
 }
 
 export async function updateJob(
@@ -636,7 +658,20 @@ export async function updateJob(
   patch: Partial<PublishJob>
 ): Promise<PublishJob | null> {
   const updatedAt = new Date().toISOString();
-  const { targets: _targets, ...dbPatch } = patch;
+  const { targets: _targets, platform_scope, ...rest } = patch;
+  const dbPatch: Record<string, unknown> = { ...rest };
+  if (platform_scope !== undefined) {
+    let baseCaptions = rest.captions as Record<string, unknown> | undefined;
+    if (!baseCaptions) {
+      const existing = await getJob(id);
+      baseCaptions = (existing?.captions || {
+        ko: { title: '', body: '' },
+        zh: { title: '', body: '' },
+        en: { title: '', body: '' },
+      }) as unknown as Record<string, unknown>;
+    }
+    dbPatch.captions = { ...baseCaptions, _platform: platform_scope };
+  }
   if (isSupabaseConfigured()) {
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase
@@ -647,14 +682,14 @@ export async function updateJob(
       .maybeSingle();
     if (error) throw error;
     if (!data) return null;
-    return data as PublishJob;
+    return mapJob(data as PublishJob);
   }
   const store = await readLocalStore();
   const idx = store.jobs.findIndex((j) => j.id === id);
   if (idx === -1) return null;
-  store.jobs[idx] = { ...store.jobs[idx], ...dbPatch, updated_at: updatedAt };
+  store.jobs[idx] = { ...store.jobs[idx], ...dbPatch, updated_at: updatedAt } as PublishJob;
   await writeLocalStore(store);
-  return store.jobs[idx];
+  return mapJob(store.jobs[idx]);
 }
 
 export async function deleteJob(id: string): Promise<void> {

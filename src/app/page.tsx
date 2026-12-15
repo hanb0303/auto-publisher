@@ -6,6 +6,7 @@ import type {
   Channel,
   LangKey,
   Platform,
+  PlatformScope,
   ProjectOverallStatus,
   PublishJob,
   PublishTarget,
@@ -14,6 +15,30 @@ import type {
 type ProjectLang = 'ko' | 'en';
 
 const LANG_LABEL: Record<ProjectLang, string> = { ko: 'KO', en: 'EN' };
+const PLATFORM_SCOPE_LABEL: Record<PlatformScope, string> = {
+  all: '통합',
+  youtube: 'YouTube',
+  tiktok: 'TikTok',
+  instagram: 'Instagram',
+};
+
+function jobPlatformScope(job: PublishJob): PlatformScope {
+  if (job.platform_scope && job.platform_scope !== 'all') return job.platform_scope;
+  return 'all';
+}
+
+function jobMatchesPlatform(job: PublishJob, platform: Platform): boolean {
+  const scope = jobPlatformScope(job);
+  if (scope !== 'all') return scope === platform;
+  const targets = job.targets || [];
+  if (platform === 'youtube') {
+    return targets.some((t) => t.yt_enabled) || job.yt_enabled;
+  }
+  if (platform === 'tiktok') {
+    return targets.some((t) => t.tt_enabled) || job.tt_enabled;
+  }
+  return targets.some((t) => t.ig_enabled) || job.ig_enabled;
+}
 
 function channelLang(ch?: Channel | null): ProjectLang {
   return ch?.default_lang === 'en' ? 'en' : 'ko';
@@ -114,7 +139,11 @@ export default function HomePage() {
   const [view, setView] = useState<'composer' | 'result' | 'history'>('history');
   const [filterChannelId, setFilterChannelId] = useState<string>('all');
   const [filterLang, setFilterLang] = useState<'all' | ProjectLang>('all');
+  const [filterPlatform, setFilterPlatform] = useState<'all' | Platform>('all');
+  const [filterStatus, setFilterStatus] = useState<'all' | 'draft' | 'active' | 'completed' | 'failed'>('all');
   const [projectLang, setProjectLang] = useState<ProjectLang>('ko');
+  const [projectPlatform, setProjectPlatform] = useState<PlatformScope>('all');
+  const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
 
   const [showChannelsModal, setShowChannelsModal] = useState(false);
   const [newChannelName, setNewChannelName] = useState('');
@@ -464,6 +493,28 @@ export default function HomePage() {
     }
   }
 
+  function handleChangePlatformScope(scope: PlatformScope) {
+    if (scope === projectPlatform) return;
+    setProjectPlatform(scope);
+    const alreadyPublished = Boolean(
+      activeJobObj?.targets?.some((t) => t.yt_enabled || t.tt_enabled || t.ig_enabled)
+    );
+    if (alreadyPublished) return;
+    setChannelConfigs((prev) => {
+      const next: Record<string, ChannelConfig> = { ...prev };
+      channels.forEach((ch, idx) => {
+        const base = prev[ch.id] || defaultConfigForChannel(ch, idx);
+        next[ch.id] = {
+          ...base,
+          ytEnabled: scope === 'youtube' || scope === 'all',
+          ttEnabled: scope === 'tiktok',
+          igEnabled: scope === 'instagram',
+        };
+      });
+      return next;
+    });
+  }
+
   function openProject(job: PublishJob) {
     if (xhrRef.current) {
       xhrRef.current.abort();
@@ -472,6 +523,8 @@ export default function HomePage() {
     setActiveJobId(job.id);
     setLatestJob(job);
     setProjectName(job.project_name || '');
+    const scope = jobPlatformScope(job);
+    setProjectPlatform(scope);
     let lang = jobLang(job);
     const other: ProjectLang = lang === 'ko' ? 'en' : 'ko';
     const slotEmpty = !job.captions?.[lang]?.title && !job.captions?.[lang]?.body;
@@ -492,6 +545,10 @@ export default function HomePage() {
       setUploadProgress(0);
     }
 
+    const defaultYt = scope === 'youtube' || scope === 'all';
+    const defaultTt = scope === 'tiktok';
+    const defaultIg = scope === 'instagram';
+
     const nextConfigs: Record<string, ChannelConfig> = {};
     channels.forEach((ch) => {
       const target = (job.targets || []).find((t) => t.channel_id === ch.id);
@@ -501,9 +558,9 @@ export default function HomePage() {
         // Draft pinned to this channel (e.g. registered from Google Drive)
         nextConfigs[ch.id] = {
           enabled: true,
-          ytEnabled: true,
-          ttEnabled: false,
-          igEnabled: false,
+          ytEnabled: defaultYt,
+          ttEnabled: defaultTt,
+          igEnabled: defaultIg,
           igScheduleAt: '',
         };
       } else if (target) {
@@ -530,9 +587,9 @@ export default function HomePage() {
         nextConfigs[ch.id] = {
           // Unpinned draft: pre-select channels whose language matches
           enabled: (!job.targets || job.targets.length === 0) && channelLang(ch) === lang,
-          ytEnabled: true,
-          ttEnabled: false,
-          igEnabled: false,
+          ytEnabled: defaultYt,
+          ttEnabled: defaultTt,
+          igEnabled: defaultIg,
           igScheduleAt: '',
         };
       }
@@ -547,6 +604,7 @@ export default function HomePage() {
     setActiveJobId(null);
     setProjectName('');
     setProjectLang('ko');
+    setProjectPlatform('all');
     setCaptionTitle('');
     setCaptionBody('');
     setLatestJob(null);
@@ -570,6 +628,7 @@ export default function HomePage() {
       );
       const payload = {
         project_name: projectName.trim() || null,
+        platform_scope: projectPlatform,
         video_filename: selectedFile?.name || '문구_전용_초안.mp4',
         r2_object_key: r2ObjectKey,
         file_size: selectedFile?.size || 0,
@@ -606,10 +665,15 @@ export default function HomePage() {
 
   const selectedPlatformsCount = enabledChannelEntries.reduce(
     (sum, { config }) =>
-      sum + (config.ytEnabled ? 1 : 0) + (config.ttEnabled ? 1 : 0) + (config.igEnabled ? 1 : 0),
+      sum +
+      ((projectPlatform === 'all' || projectPlatform === 'youtube') && config.ytEnabled ? 1 : 0) +
+      ((projectPlatform === 'all' || projectPlatform === 'tiktok') && config.ttEnabled ? 1 : 0) +
+      ((projectPlatform === 'all' || projectPlatform === 'instagram') && config.igEnabled ? 1 : 0),
     0
   );
-  const igScheduledCount = enabledChannelEntries.filter(({ config }) => config.igEnabled).length;
+  const igScheduledCount = enabledChannelEntries.filter(
+    ({ config }) => (projectPlatform === 'all' || projectPlatform === 'instagram') && config.igEnabled
+  ).length;
 
   function getCtaLabel(): string {
     if (view === 'result') return '새 영상 올리기';
@@ -633,8 +697,9 @@ export default function HomePage() {
 
     const activeJobRecord = activeJobId ? jobs.find((j) => j.id === activeJobId) || latestJob : null;
     for (const { channel, config } of enabledChannelEntries) {
+      const igOn = (projectPlatform === 'all' || projectPlatform === 'instagram') && config.igEnabled;
       const existingTarget = activeJobRecord?.targets?.find((t) => t.channel_id === channel.id);
-      if (config.igEnabled && existingTarget?.ig_status !== 'published' && !config.igScheduleAt) {
+      if (igOn && existingTarget?.ig_status !== 'published' && !config.igScheduleAt) {
         showToast(`${channel.name} 채널의 인스타그램 예약 시간을 선택해 주세요`);
         return;
       }
@@ -642,17 +707,20 @@ export default function HomePage() {
 
     setIsSubmitting(true);
     try {
-      const targetsPayload = enabledChannelEntries.map(({ channel, config }) => ({
-        channelId: channel.id,
-        ytEnabled: config.ytEnabled,
-        ttEnabled: config.ttEnabled,
-        igEnabled: config.igEnabled,
-        lang: projectLang,
-        igScheduleAt:
-          config.igEnabled && config.igScheduleAt
-            ? new Date(config.igScheduleAt).toISOString()
-            : null,
-      }));
+      const targetsPayload = enabledChannelEntries.map(({ channel, config }) => {
+        const ytOn = (projectPlatform === 'all' || projectPlatform === 'youtube') && config.ytEnabled;
+        const ttOn = (projectPlatform === 'all' || projectPlatform === 'tiktok') && config.ttEnabled;
+        const igOn = (projectPlatform === 'all' || projectPlatform === 'instagram') && config.igEnabled;
+        return {
+          channelId: channel.id,
+          ytEnabled: ytOn,
+          ttEnabled: ttOn,
+          igEnabled: igOn,
+          lang: projectLang,
+          igScheduleAt:
+            igOn && config.igScheduleAt ? new Date(config.igScheduleAt).toISOString() : null,
+        };
+      });
 
       const res = await fetch('/api/publish', {
         method: 'POST',
@@ -660,6 +728,7 @@ export default function HomePage() {
         body: JSON.stringify({
           jobId: activeJobId,
           projectName: projectName.trim() || null,
+          platformScope: projectPlatform,
           videoFilename: selectedFile?.name || '문구_전용_저장.mp4',
           r2ObjectKey,
           fileSize: selectedFile?.size || 0,
@@ -679,6 +748,42 @@ export default function HomePage() {
       showToast(err instanceof Error ? err.message : '발행 요청에 실패했어요');
     } finally {
       setIsSubmitting(false);
+    }
+  }
+
+  async function handleRetryJob(job: PublishJob) {
+    const targets = job.targets || [];
+    if (targets.length === 0) {
+      openProject(job);
+      return;
+    }
+    setRetryingJobId(job.id);
+    try {
+      const targetsPayload = targets.map((t) => ({
+        channelId: t.channel_id,
+        ytEnabled: t.yt_enabled,
+        ttEnabled: t.tt_enabled,
+        igEnabled: t.ig_enabled,
+        lang: t.lang || jobLang(job),
+        igScheduleAt: t.ig_schedule_at || null,
+      }));
+      const res = await fetch('/api/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: job.id,
+          platformScope: jobPlatformScope(job),
+          targets: targetsPayload,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || '재시도 요청에 실패했어요');
+      await refreshJobs();
+      showToast('실패한 플랫폼 재시도를 시작했어요');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '재시도에 실패했어요');
+    } finally {
+      setRetryingJobId(null);
     }
   }
 
@@ -813,10 +918,31 @@ export default function HomePage() {
       (j) =>
         filterChannelId === 'all' || (j.targets || []).some((t) => t.channel_id === filterChannelId)
     )
-    .filter((j) => filterLang === 'all' || jobLang(j) === filterLang);
+    .filter((j) => filterLang === 'all' || jobLang(j) === filterLang)
+    .filter((j) => filterPlatform === 'all' || jobMatchesPlatform(j, filterPlatform))
+    .filter((j) => {
+      if (filterStatus === 'all') return true;
+      if (filterStatus === 'failed') {
+        return j.overall_status === 'failed' || j.overall_status === 'partial';
+      }
+      return (j.overall_status || 'draft') === filterStatus;
+    });
   const langCounts = {
     ko: jobs.filter((j) => jobLang(j) === 'ko').length,
     en: jobs.filter((j) => jobLang(j) === 'en').length,
+  };
+  const platformCounts = {
+    youtube: jobs.filter((j) => jobMatchesPlatform(j, 'youtube')).length,
+    tiktok: jobs.filter((j) => jobMatchesPlatform(j, 'tiktok')).length,
+    instagram: jobs.filter((j) => jobMatchesPlatform(j, 'instagram')).length,
+  };
+  const statusCounts = {
+    draft: jobs.filter((j) => (j.overall_status || 'draft') === 'draft').length,
+    active: jobs.filter((j) => j.overall_status === 'active').length,
+    completed: jobs.filter((j) => j.overall_status === 'completed').length,
+    failed: jobs.filter(
+      (j) => j.overall_status === 'failed' || j.overall_status === 'partial'
+    ).length,
   };
 
   return (
@@ -901,45 +1027,72 @@ export default function HomePage() {
               {/* Left Column: Project Title, Video Upload, Captions */}
               <div className="lg:col-span-7 xl:col-span-8 space-y-5">
                 {/* Project Title & Draft Save Bar */}
-                <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-4 flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3">
-                  {/* Project language (KO / EN) */}
-                  <div
-                    role="radiogroup"
-                    aria-label="영상 언어"
-                    className="inline-flex shrink-0 rounded-xl bg-[var(--bg)] border border-[var(--border)] p-0.5"
-                  >
-                    {(['ko', 'en'] as ProjectLang[]).map((l) => (
-                      <button
-                        key={l}
-                        type="button"
-                        role="radio"
-                        aria-checked={projectLang === l}
-                        onClick={() => handleChangeProjectLang(l)}
-                        className={`px-3 py-2 rounded-[10px] text-xs font-bold transition ${
-                          projectLang === l
-                            ? 'bg-[#3182F6] text-white'
-                            : 'text-[var(--muted)] hover:text-[var(--fg)]'
-                        }`}
+                <div className="rounded-[22px] bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {/* Project language (KO / EN) */}
+                      <div
+                        role="radiogroup"
+                        aria-label="영상 언어"
+                        className="inline-flex shrink-0 rounded-xl bg-[var(--bg)] border border-[var(--border)] p-0.5"
                       >
-                        {LANG_LABEL[l]}
-                      </button>
-                    ))}
+                        {(['ko', 'en'] as ProjectLang[]).map((l) => (
+                          <button
+                            key={l}
+                            type="button"
+                            role="radio"
+                            aria-checked={projectLang === l}
+                            onClick={() => handleChangeProjectLang(l)}
+                            className={`px-3 py-1.5 rounded-[10px] text-xs font-bold transition ${
+                              projectLang === l
+                                ? 'bg-[#3182F6] text-white'
+                                : 'text-[var(--muted)] hover:text-[var(--fg)]'
+                            }`}
+                          >
+                            {LANG_LABEL[l]}
+                          </button>
+                        ))}
+                      </div>
+                      {/* Project platform scope (All / YouTube / TikTok / Instagram) */}
+                      <div
+                        role="radiogroup"
+                        aria-label="프로젝트 플랫폼"
+                        className="inline-flex shrink-0 rounded-xl bg-[var(--bg)] border border-[var(--border)] p-0.5"
+                      >
+                        {(['all', 'youtube', 'tiktok', 'instagram'] as PlatformScope[]).map((sc) => (
+                          <button
+                            key={sc}
+                            type="button"
+                            role="radio"
+                            aria-checked={projectPlatform === sc}
+                            onClick={() => handleChangePlatformScope(sc)}
+                            className={`px-2.5 py-1.5 rounded-[10px] text-xs font-semibold transition ${
+                              projectPlatform === sc
+                                ? 'bg-[var(--fg)] text-[var(--bg)]'
+                                : 'text-[var(--muted)] hover:text-[var(--fg)]'
+                            }`}
+                          >
+                            {PLATFORM_SCOPE_LABEL[sc]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleSaveDraft}
+                      disabled={isSavingDraft}
+                      className="px-4 py-2 rounded-xl bg-[var(--secondary)] text-xs font-semibold hover:opacity-85 transition shrink-0 disabled:opacity-50"
+                    >
+                      {isSavingDraft ? '저장 중...' : activeJobId ? '초안 업데이트' : '초안 저장'}
+                    </button>
                   </div>
                   <input
                     type="text"
                     value={projectName}
                     onChange={(e) => setProjectName(e.target.value)}
-                    placeholder="프로젝트 이름 (예: 99육회본가)"
-                    className="order-3 sm:order-2 w-full sm:w-auto sm:flex-1 min-w-0 rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:border-[#3182F6]"
+                    placeholder="프로젝트 이름 (예: [YT] 99육회본가)"
+                    className="w-full rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:border-[#3182F6]"
                   />
-                  <button
-                    type="button"
-                    onClick={handleSaveDraft}
-                    disabled={isSavingDraft}
-                    className="order-2 sm:order-3 ml-auto sm:ml-0 px-4 py-2.5 rounded-xl bg-[var(--secondary)] text-xs font-semibold hover:opacity-85 transition shrink-0 disabled:opacity-50"
-                  >
-                    {isSavingDraft ? '저장 중...' : activeJobId ? '초안 업데이트' : '초안 저장'}
-                  </button>
                 </div>
 
                 {/* 1. Video Upload Card */}
@@ -1144,7 +1297,7 @@ export default function HomePage() {
                         const ttConn = Boolean(ch.accounts?.tiktok);
                         const igConn = Boolean(ch.accounts?.instagram);
 
-                        const platformRows = [
+                        const allPlatformRows = [
                           {
                             key: 'youtube' as Platform,
                             label: 'YouTube',
@@ -1170,6 +1323,10 @@ export default function HomePage() {
                             onToggle: () => updateChannelConfig(ch.id, { igEnabled: !cfg.igEnabled }),
                           },
                         ];
+                        const platformRows =
+                          projectPlatform === 'all'
+                            ? allPlatformRows
+                            : allPlatformRows.filter((r) => r.key === projectPlatform);
 
                         return (
                           <div
@@ -1598,6 +1755,53 @@ export default function HomePage() {
               </button>
             </div>
 
+            {/* Status summary strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {([
+                { key: 'draft' as const, label: '발행 대기', count: statusCounts.draft, tone: 'text-[var(--fg)]' },
+                { key: 'active' as const, label: '진행 · 예약', count: statusCounts.active, tone: 'text-[#3182F6]' },
+                { key: 'completed' as const, label: '발행 완료', count: statusCounts.completed, tone: 'text-[#00B493]' },
+                { key: 'failed' as const, label: '실패', count: statusCounts.failed, tone: 'text-[#F04452]' },
+              ]).map((s) => (
+                <button
+                  key={s.key}
+                  type="button"
+                  onClick={() => setFilterStatus((prev) => (prev === s.key ? 'all' : s.key))}
+                  className={`rounded-2xl px-4 py-3 text-left transition border ${
+                    filterStatus === s.key
+                      ? 'bg-[#3182F6]/10 border-[#3182F6]'
+                      : 'bg-[var(--surface)] border-[var(--border)] hover:border-black/15 dark:hover:border-white/20'
+                  }`}
+                >
+                  <div className="text-[11px] font-semibold text-[var(--muted)]">{s.label}</div>
+                  <div className={`text-xl font-bold tabular-nums mt-0.5 ${s.tone}`}>{s.count}</div>
+                </button>
+              ))}
+            </div>
+
+            {/* Platform filter pills */}
+            <div className="flex flex-wrap gap-2">
+              {([
+                { key: 'all' as const, label: `전체 플랫폼 (${jobs.length})` },
+                { key: 'youtube' as const, label: `YouTube (${platformCounts.youtube})` },
+                { key: 'tiktok' as const, label: `TikTok (${platformCounts.tiktok})` },
+                { key: 'instagram' as const, label: `Instagram (${platformCounts.instagram})` },
+              ]).map((p) => (
+                <button
+                  key={p.key}
+                  type="button"
+                  onClick={() => setFilterPlatform(p.key)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-bold transition ${
+                    filterPlatform === p.key
+                      ? 'bg-[#3182F6] text-white'
+                      : 'bg-[var(--surface)] border border-[var(--border)] text-[var(--fg)]'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
             {/* Language filter pills */}
             <div className="flex flex-wrap gap-2">
               {([
@@ -1659,18 +1863,23 @@ export default function HomePage() {
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {filteredJobs.map((job) => (
+                {filteredJobs.map((job) => {
+                  const scope = jobPlatformScope(job);
+                  const canRetry =
+                    job.overall_status === 'failed' || job.overall_status === 'partial';
+                  return (
                   <div
                     key={job.id}
                     className="rounded-[22px] bg-[var(--surface)] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_2px_12px_rgba(0,0,0,0.03)] p-5 flex flex-col justify-between h-full gap-4">
                       <div className="space-y-3">
                         {/* Top Row */}
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <OverallStatusBadge status={job.overall_status} />
                             <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-md bg-[#3182F6]/10 text-[#3182F6]">
                               {LANG_LABEL[jobLang(job)]}
                             </span>
+                            {scope !== 'all' && <PlatformScopeBadge scope={scope} />}
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
                             <span className="text-[12px] text-[var(--muted)] tabular-nums">
@@ -1765,6 +1974,16 @@ export default function HomePage() {
                         >
                           열기 / 이어서 발행
                         </button>
+                      {canRetry && (
+                        <button
+                          type="button"
+                          onClick={() => handleRetryJob(job)}
+                          disabled={retryingJobId === job.id}
+                          className="h-9 px-3 rounded-xl bg-[#F04452]/10 text-[#F04452] text-[13px] font-semibold hover:bg-[#F04452]/15 transition shrink-0 disabled:opacity-50"
+                        >
+                          {retryingJobId === job.id ? '재시도 중...' : '재시도'}
+                        </button>
+                      )}
                       {job.r2_object_key && (
                           <button
                             type="button"
@@ -1776,7 +1995,8 @@ export default function HomePage() {
                         )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -2008,6 +2228,21 @@ function PlatformBadge({
     >
       {label}
       {connected && accountName ? ` · ${accountName}` : connected ? ' ✓' : ''}
+    </span>
+  );
+}
+
+function PlatformScopeBadge({ scope }: { scope: PlatformScope }) {
+  if (scope === 'all') return null;
+  const map: Record<Platform, { label: string; cls: string }> = {
+    youtube: { label: 'YouTube', cls: 'bg-[#EF4444]/10 text-[#DC2626] dark:text-[#FCA5A5]' },
+    tiktok: { label: 'TikTok', cls: 'bg-black/[0.08] dark:bg-white/[0.14] text-[var(--fg)]' },
+    instagram: { label: 'Instagram', cls: 'bg-[#EC4899]/10 text-[#DB2777] dark:text-[#F9A8D4]' },
+  };
+  const item = map[scope];
+  return (
+    <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded-md ${item.cls}`}>
+      {item.label}
     </span>
   );
 }
